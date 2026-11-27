@@ -3,6 +3,7 @@ package com.luna.storynote.ui.icons
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -19,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -35,7 +37,7 @@ import com.luna.storynote.ui.BookOutline
 import com.luna.storynote.ui.BookPaper
 import com.luna.storynote.ui.FoilGold
 import com.luna.storynote.ui.InkPrimary
-import com.luna.storynote.ui.InkSubtle
+import com.luna.storynote.ui.InkSecondary
 import com.luna.storynote.ui.Vermilion
 import com.luna.storynote.ui.motion.springPressScale
 import kotlin.math.PI
@@ -154,12 +156,12 @@ fun SentenceAcousticDot(
 
     Box(
         modifier = modifier
-            .size(26.dp)
+            .size(40.dp)
             .clip(CircleShape)
             .springPressScale(pressedScale = 0.88f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(18.dp)) {
+        Canvas(Modifier.size(22.dp)) {
             val c = Offset(size.width / 2f, size.height / 2f)
             val r = size.minDimension / 2f
             when {
@@ -172,8 +174,13 @@ fun SentenceAcousticDot(
                     drawCircle(Vermilion, radius = r * 0.34f, center = c)
                 }
                 else -> {
-                    drawCircle(BookOutline, radius = r * 0.68f, center = c, style = Stroke(width = size.width * 0.08f))
-                    drawCircle(InkSubtle.copy(alpha = 0.65f), radius = r * 0.24f, center = c)
+                    drawCircle(
+                        InkSecondary.copy(alpha = 0.72f),
+                        radius = r * 0.70f,
+                        center = c,
+                        style = Stroke(width = size.width * 0.09f),
+                    )
+                    drawCircle(Vermilion.copy(alpha = 0.55f), radius = r * 0.28f, center = c)
                 }
             }
         }
@@ -187,51 +194,113 @@ fun BraunTactileMicButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val targetEnergy = if (isRecording) voiceEnergy.coerceIn(0f, 1f) else 0f
+    val smoothEnergy by animateFloatAsState(
+        targetValue = targetEnergy,
+        animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing),
+        label = "micVoiceEnergy",
+    )
+    val isSpeaking = isRecording && smoothEnergy > 0.04f
+
     val inf = rememberInfiniteTransition(label = "micRing")
+    val breath by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "standbyBreath",
+    )
     val phase by inf.animateFloat(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(tween(780), RepeatMode.Restart),
         label = "wavePhase",
     )
 
     Box(
         modifier = modifier
             .size(72.dp)
-            .shadow(elevation = 10.dp, shape = CircleShape, ambientColor = Color(0x331E1812), spotColor = Color(0x441E1812))
-            .clip(CircleShape)
-            .background(BookPaper)
-            .border(1.5.dp, BookOutline, CircleShape)
+            .drawBehind {
+                if (isSpeaking) {
+                    val level = ((smoothEnergy - 0.04f) / 0.96f).coerceIn(0f, 1f)
+                    val baseR = size.minDimension / 2f
+                    val innerR = baseR + 2.dp.toPx() + 4.5.dp.toPx() * level
+                    val outerR = baseR + 4.dp.toPx() + 8.dp.toPx() * level
+                    drawCircle(
+                        color = Vermilion.copy(alpha = 0.08f + 0.16f * level),
+                        radius = innerR,
+                        center = center,
+                    )
+                    drawCircle(
+                        color = Vermilion.copy(alpha = 0.06f + 0.18f * level),
+                        radius = outerR,
+                        center = center,
+                        style = Stroke(width = 1.5.dp.toPx()),
+                    )
+                }
+            }
             .springPressScale(pressedScale = 0.92f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            modifier = Modifier.size(56.dp),
-            shape = CircleShape,
-            color = if (isRecording) InkPrimary else Vermilion,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .shadow(elevation = 10.dp, shape = CircleShape, ambientColor = Color(0x331E1812), spotColor = Color(0x441E1812))
+                .clip(CircleShape)
+                .background(BookPaper)
+                .border(1.5.dp, BookOutline, CircleShape),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                if (!isRecording) {
-                    IconMicCapsule(color = Color.White, size = 25.dp)
-                } else {
-                    Canvas(Modifier.size(28.dp)) {
-                        val w = size.width
-                        val h = size.height
-                        val barCount = 5
-                        val gap = w / (barCount + 1)
-                        val amp = (voiceEnergy * 5.5f).coerceIn(0.18f, 1.0f)
-                        for (i in 0 until barCount) {
-                            val centerFactor = 1f - kotlin.math.abs(i - 2) * 0.22f
-                            val wave = (sin(phase + i * 0.9f) * 0.30f + 0.70f)
-                            val bh = (h * (0.22f + 0.62f * amp * centerFactor * wave)).coerceIn(h * 0.20f, h * 0.86f)
-                            val x = gap * (i + 1) - w * 0.045f
-                            drawRoundRect(
-                                color = Vermilion,
-                                topLeft = Offset(x, (h - bh) / 2f),
-                                size = Size(w * 0.09f, bh),
-                                cornerRadius = CornerRadius(w * 0.05f, w * 0.05f),
-                            )
+            Surface(
+                modifier = Modifier.size(56.dp),
+                shape = CircleShape,
+                color = if (isRecording) InkPrimary else Vermilion,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (!isRecording) {
+                        IconMicCapsule(color = Color.White, size = 25.dp)
+                    } else {
+                        Canvas(Modifier.size(28.dp)) {
+                            val w = size.width
+                            val h = size.height
+                            val barCount = 5
+                            val gap = w / (barCount + 1)
+                            val barWidth = w * 0.10f
+                            if (!isSpeaking) {
+                                // Standby state: 5 calm vermilion dots with subtle breathing (no fake wave bounce)
+                                val dotAlpha = 0.56f + 0.28f * breath
+                                val baseDotR = barWidth * (0.50f + 0.05f * breath)
+                                for (i in 0 until barCount) {
+                                    val r = if (i == 2) baseDotR * 1.12f else baseDotR
+                                    drawCircle(
+                                        color = Vermilion.copy(alpha = dotAlpha),
+                                        radius = r,
+                                        center = Offset(gap * (i + 1), h / 2f),
+                                    )
+                                }
+                            } else {
+                                // Voice-driven bars: strictly scaled by real voiceEnergy with center-high profile
+                                val level = ((smoothEnergy - 0.04f) / 0.96f).coerceIn(0f, 1f)
+                                val minBarH = barWidth
+                                val maxBarH = h * 0.88f
+                                for (i in 0 until barCount) {
+                                    val profile = when (i) {
+                                        2 -> 1.0f
+                                        1, 3 -> 0.72f
+                                        else -> 0.46f
+                                    }
+                                    val flutter = 0.88f + 0.12f * sin(phase + i * 1.15f)
+                                    val bh = (minBarH + (maxBarH - minBarH) * level * profile * flutter)
+                                        .coerceIn(minBarH, maxBarH)
+                                    val x = gap * (i + 1) - barWidth / 2f
+                                    drawRoundRect(
+                                        color = Vermilion,
+                                        topLeft = Offset(x, (h - bh) / 2f),
+                                        size = Size(barWidth, bh),
+                                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

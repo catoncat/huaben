@@ -110,7 +110,17 @@ class BookStudioController(
         },
         onLiveDraft = { draft, level ->
             _uiState.update { st ->
-                if (!st.isRecording) st else st.copy(liveDraftText = draft, voiceEnergy = if (level > 0f) level else st.voiceEnergy * 0.85f)
+                if (!st.isRecording) {
+                    st
+                } else {
+                    val nextEnergy = if (level <= 0f) {
+                        val decayed = st.voiceEnergy * 0.72f
+                        if (decayed <= 0.02f) 0f else decayed
+                    } else {
+                        level.coerceIn(0f, 1f)
+                    }
+                    st.copy(liveDraftText = draft, voiceEnergy = nextEnergy)
+                }
             }
         },
         onUtteranceCommitted = { bookId, intent, committed -> utteranceHandler.handle(bookId, intent, committed) },
@@ -323,7 +333,7 @@ class BookStudioController(
                 )
             }
             if (undo != null) {
-                delay(4500L)
+                delay(7000L)
                 _uiState.update { st -> if (st.undoBanner === undo) st.copy(undoBanner = null) else st }
             }
         }

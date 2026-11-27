@@ -35,16 +35,25 @@ class UtteranceStreamRecorder(
     private val onUtteranceCommitted: (CommittedUtterance) -> Unit,
     private val onAutoFinishedSingle: () -> Unit = {},
     private val onError: (String) -> Unit = {},
+    private val noPcmTimeoutMs: Long = 2000L,
+    private val silentTimeoutMs: Long = 3000L,
+    private val connectTimeoutMs: Long = 6500L,
 ) {
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     private val lock = Object()
     private val frameQueue = ArrayDeque<ByteArray>()
     private val pcmStaging = ByteArrayOutputStream(4096)
     private val currentUtterancePcm = ByteArrayOutputStream(64_000)
+    private val reportedErrorKeys = HashSet<String>()
 
     private val takeId: String = "take_${UUID.randomUUID().toString().replace("-", "").take(10)}"
     private val takeFile: File by lazy { newTakeWavFile(takeId) }
     private var takeWriter: WavFileStreamWriter? = null
+    private val startedAtMs: Long = System.currentTimeMillis()
+    private var totalPcmBytesReceived: Long = 0L
+    private var heardMeaningfulSound: Boolean = false
+    private var noPcmHintEmitted: Boolean = false
+    private var silentHintEmitted: Boolean = false
 
     @Volatile
     private var stopping = false
@@ -55,6 +64,12 @@ class UtteranceStreamRecorder(
     @Volatile
     private var latestDraftSnapshot: String = ""
 
+    @Volatile
+    private var latestRms: Float = 0f
+
+    @Volatile
+    private var hasProducedAnyText: Boolean = false
+
     private val worker = Thread({ runWorker() }, "utterance-stream-recorder").apply {
         isDaemon = true
         start()
@@ -63,8 +78,19 @@ class UtteranceStreamRecorder(
     fun pushMicPcm(bytes: ByteArray, length: Int) {
         if (length <= 0 || stopping || cancelled) return
         val rms = WavFileStreamWriter.computeNormalizedRms(bytes, length)
+        latestRms = rms
+        var shouldEmitSilentHint = false
         synchronized(lock) {
             if (stopping || cancelled) return
+            totalPcmBytesReceived += length
+            if (rms >= PcmResampler.NOISE_FLOOR_RMS) {
+                heardMeaningfulSound = true
+            } else if (!heardMeaningfulSound && !hasProducedAnyText && !silentHintEmitted &&
+                (System.currentTimeMillis() - startedAtMs) >= silentTimeoutMs
+            ) {
+                silentHintEmitted = true
+                shouldEmitSilentHint = true
+            }
             pcmStaging.write(bytes, 0, length)
             val staged = pcmStaging.toByteArray()
             pcmStaging.reset()
@@ -79,6 +105,9 @@ class UtteranceStreamRecorder(
             lock.notifyAll()
         }
         onLiveDraft(latestDraftSnapshot, rms)
+        if (shouldEmitSilentHint) {
+            emitThrottledError("silent_pcm", "没听到声音，靠近麦克风试试")
+        }
     }
 
     fun finishGracefully(timeoutMs: Long = 8000L) {
@@ -140,6 +169,7 @@ class UtteranceStreamRecorder(
         val uttEndMs = writer.durationMs
         writer.syncHeader()
 
+        hasProducedAnyText = true
         latestDraftSnapshot = ""
         onLiveDraft("", 0f)
         onUtteranceCommitted(
@@ -154,6 +184,16 @@ class UtteranceStreamRecorder(
         )
     }
 
+    private fun emitThrottledError(key: String, message: String) {
+        if (cancelled) return
+        val shouldEmit = synchronized(lock) { reportedErrorKeys.add(key) }
+        if (shouldEmit) onError(message)
+    }
+
+    private fun resetErrorKey(key: String) {
+        synchronized(lock) { reportedErrorKeys.remove(key) }
+    }
+
     private fun runWorker() {
         var activeSocket: LiveWsSession? = null
         var sessionAudioSec = 0.0
@@ -161,24 +201,45 @@ class UtteranceStreamRecorder(
 
         try {
             while (true) {
+                var emitNoPcm = false
                 val frame: ByteArray? = synchronized(lock) {
                     while (frameQueue.isEmpty() && !stopping && !cancelled) {
-                        lock.wait(400L)
+                        if (totalPcmBytesReceived == 0L && !noPcmHintEmitted &&
+                            (System.currentTimeMillis() - startedAtMs) >= noPcmTimeoutMs
+                        ) {
+                            noPcmHintEmitted = true
+                            emitNoPcm = true
+                            break
+                        }
+                        lock.wait(250L)
                     }
                     if (cancelled) return
-                    if (frameQueue.isNotEmpty()) frameQueue.removeFirst() else null
+                    if (emitNoPcm) null else if (frameQueue.isNotEmpty()) frameQueue.removeFirst() else null
                 }
-
+                if (emitNoPcm) {
+                    emitThrottledError("no_pcm", "麦克风没有声音输入")
+                    continue
+                }
                 if (frame == null) break
 
                 if (activeSocket == null || activeSocket.isClosed) {
+                    val closedReason = activeSocket?.lastFailureReason
                     activeSocket?.close()
-                    activeSocket = openLiveWsSession()
+                    activeSocket = openLiveWsSession(previousFailure = closedReason)
                     if (activeSocket == null) {
-                        synchronized(lock) { currentUtterancePcm.write(frame) }
-                        Thread.sleep(350L)
+                        synchronized(lock) {
+                            if (latestDraftSnapshot.isEmpty() && currentUtterancePcm.size() > FrontierProtocol.SAMPLE_RATE * 2 * 6) {
+                                val tail = currentUtterancePcm.toByteArray()
+                                currentUtterancePcm.reset()
+                                val keep = FrontierProtocol.SAMPLE_RATE * 2 * 1
+                                currentUtterancePcm.write(tail, tail.size - keep, keep)
+                            }
+                            currentUtterancePcm.write(frame)
+                        }
+                        if (!cancelled && !stopping) Thread.sleep(350L)
                         continue
                     }
+                    resetErrorKey("asr_connect")
                     sessionAudioSec = 0.0
                     silenceRunSec = 0.0
                 }
@@ -195,8 +256,10 @@ class UtteranceStreamRecorder(
 
                 val sentOk = activeSocket.sendPcmFrame(frame)
                 if (!sentOk) {
+                    val failReason = activeSocket.lastFailureReason
                     activeSocket.close()
                     activeSocket = null
+                    if (failReason != null) emitThrottledError("asr_runtime", failReason)
                     continue
                 }
 
@@ -243,19 +306,26 @@ class UtteranceStreamRecorder(
         }
     }
 
-    private fun openLiveWsSession(): LiveWsSession? {
+    private fun openLiveWsSession(previousFailure: String? = null): LiveWsSession? {
+        var lastReason: String? = previousFailure
         for (attempt in 0..1) {
+            if (cancelled || stopping) return null
             try {
                 val creds = authRepo.resolve(forceRefresh = attempt > 0)
                 val s = LiveWsSession(creds, httpClient) { draft ->
                     latestDraftSnapshot = draft
-                    onLiveDraft(draft, 0f)
+                    if (draft.isNotBlank()) hasProducedAnyText = true
+                    onLiveDraft(draft, latestRms)
                 }
-                if (s.connect(6500L)) return s
+                if (s.connect(connectTimeoutMs)) return s
+                lastReason = s.lastFailureReason ?: lastReason ?: "语音识别服务连接失败"
                 s.close()
             } catch (e: Exception) {
-                if (attempt == 1) onError(e.message ?: "无法连接语音服务")
+                lastReason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
             }
+        }
+        if (!cancelled && !stopping) {
+            emitThrottledError("asr_connect", lastReason ?: "无法连接语音服务，请检查网络")
         }
         return null
     }
@@ -271,6 +341,10 @@ class UtteranceStreamRecorder(
         private var ws: WebSocket? = null
         private var ready = false
         var isClosed = false
+            private set
+
+        @Volatile
+        var lastFailureReason: String? = null
             private set
 
         private val committedQueue = ArrayDeque<String>()
@@ -308,6 +382,11 @@ class UtteranceStreamRecorder(
                         var draftToEmit: String? = null
                         synchronized(sLock) {
                             if (parsed.statusCode != 20_000_000L) {
+                                val detail = parsed.payloadJson?.let { p ->
+                                    p.optString("message", "").ifBlank { p.optString("err_msg", "") }
+                                }.orEmpty()
+                                val suffix = if (detail.isNotBlank()) ":$detail" else ""
+                                lastFailureReason = "语音识别服务异常 (code=${parsed.statusCode}$suffix)"
                                 isClosed = true
                                 sLock.notifyAll()
                                 return
@@ -350,6 +429,10 @@ class UtteranceStreamRecorder(
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                         synchronized(sLock) {
+                            if (lastFailureReason == null && (!ready || code != 1000)) {
+                                val detail = if (reason.isNotBlank()) ":$reason" else ""
+                                lastFailureReason = "语音连接已关闭 (code=$code$detail)"
+                            }
                             isClosed = true
                             sLock.notifyAll()
                         }
@@ -357,6 +440,13 @@ class UtteranceStreamRecorder(
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                         synchronized(sLock) {
+                            val httpPart = response?.let { "HTTP ${it.code}" }
+                            val msgPart = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                            lastFailureReason = if (httpPart != null) {
+                                "语音识别连接失败 ($httpPart: $msgPart)"
+                            } else {
+                                "语音识别连接失败 ($msgPart)"
+                            }
                             isClosed = true
                             sLock.notifyAll()
                         }
@@ -368,7 +458,10 @@ class UtteranceStreamRecorder(
             synchronized(sLock) {
                 while (!ready && !isClosed) {
                     val rem = deadline - System.currentTimeMillis()
-                    if (rem <= 0L) return false
+                    if (rem <= 0L) {
+                        if (lastFailureReason == null) lastFailureReason = "语音识别连接超时，请检查网络"
+                        return false
+                    }
                     sLock.wait(rem)
                 }
                 return ready && !isClosed

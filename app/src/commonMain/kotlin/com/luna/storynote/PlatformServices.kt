@@ -11,6 +11,12 @@ import java.io.InputStream
 
 interface PlatformPcmMic {
     fun start(onPcmChunk: (bytes: ByteArray, length: Int) -> Unit)
+
+    fun start(
+        onPcmChunk: (bytes: ByteArray, length: Int) -> Unit,
+        onError: (String) -> Unit,
+    ) = start(onPcmChunk)
+
     fun stop()
 }
 

@@ -25,6 +25,8 @@ class MicRecordingCoordinator(
     private var pcmMic: PlatformPcmMic? = null
     private var streamRecorder: UtteranceStreamRecorder? = null
     private var micStartedAtMs = 0L
+    private val energyLock = Any()
+    private var smoothedEnergy = 0f
 
     val canDebounceStop: Boolean
         get() = System.currentTimeMillis() - micStartedAtMs < 650L
@@ -41,6 +43,7 @@ class MicRecordingCoordinator(
 
     private fun launchInternal(bookId: String, intent: MicIntent) {
         stopRecording()
+        synchronized(energyLock) { smoothedEnergy = 0f }
         val singleShot = intent !is MicIntent.WriteAtCursor
         val mic = env.createPcmMic()
         val stream = UtteranceStreamRecorder(
@@ -48,14 +51,31 @@ class MicRecordingCoordinator(
             httpClient = httpClient,
             newTakeWavFile = { takeId -> repo.newTakeWavFile(bookId, takeId) },
             singleUtteranceMode = singleShot,
-            onLiveDraft = onLiveDraft,
+            onLiveDraft = { draft, rawRms ->
+                val visualLevel = synchronized(energyLock) {
+                    val target = PcmResampler.rmsToVisualLevel(rawRms)
+                    smoothedEnergy = PcmResampler.smoothVoiceEnergy(smoothedEnergy, target)
+                    smoothedEnergy
+                }
+                scope.launch { onLiveDraft(draft, visualLevel) }
+            },
             onUtteranceCommitted = { committed -> onUtteranceCommitted(bookId, intent, committed) },
             onAutoFinishedSingle = { scope.launch { finishSingleShotCleanup() } },
             onError = { err -> scope.launch { onError(err) } },
         )
 
         try {
-            mic.start { bytes, len -> stream.pushMicPcm(bytes, len) }
+            mic.start(
+                onPcmChunk = { bytes, len -> stream.pushMicPcm(bytes, len) },
+                onError = { err ->
+                    scope.launch {
+                        if (pcmMic === mic) {
+                            stopRecording()
+                        }
+                        onError(err)
+                    }
+                },
+            )
             env.setKeepScreenAwake(true)
             pcmMic = mic
             streamRecorder = stream
@@ -64,11 +84,12 @@ class MicRecordingCoordinator(
         } catch (e: Exception) {
             stream.cancel()
             env.setKeepScreenAwake(false)
-            onError(e.message ?: "无法开启麦克风")
+            scope.launch { onError(e.message ?: "无法开启麦克风") }
         }
     }
 
     private fun finishSingleShotCleanup() {
+        synchronized(energyLock) { smoothedEnergy = 0f }
         pcmMic?.stop()
         pcmMic = null
         streamRecorder = null
@@ -77,6 +98,7 @@ class MicRecordingCoordinator(
     }
 
     fun stopRecording() {
+        synchronized(energyLock) { smoothedEnergy = 0f }
         val mic = pcmMic
         val rec = streamRecorder
         if (mic == null && rec == null) return
