@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -102,16 +104,17 @@ internal fun WordBoxFlashcardScreen(
                     border = BorderStroke(1.dp, BookOutline),
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 44.dp, vertical = 36.dp),
+                        modifier = Modifier
+                            .widthIn(max = 340.dp)
+                            .padding(horizontal = 28.dp, vertical = 28.dp)
+                            .semantics { contentDescription = "点故事里的字，收进字词盒" },
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         IconWordBoxDeck(filled = false, color = InkSubtle, size = 36.dp)
-                        Text(
-                            text = "0",
-                            fontFamily = FontFamily.Serif,
-                            fontSize = 18.sp,
-                            color = InkSubtle,
+                        RubyCoverPlateTitle(
+                            title = "点故事里的字，收进字词盒",
+                            bookFont = bookFont,
                         )
                     }
                 }
@@ -194,7 +197,7 @@ private fun FlippableWordCard(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer { rotationY = 180f }
-                    .padding(18.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -202,44 +205,95 @@ private fun FlippableWordCard(
                     Text(
                         text = card.pinyins.joinToString(" "),
                         fontFamily = FontFamily.SansSerif,
-                        fontSize = 18.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = JadeInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = card.word,
                         fontFamily = bookFont,
-                        fontSize = 32.sp,
+                        fontSize = if (card.word.length >= 4) 28.sp else 30.sp,
                         fontWeight = FontWeight.Bold,
                         color = InkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 
                 if (card.sentenceText.isNotBlank()) {
+                    val excerpt = remember(card.sentenceText, card.word) {
+                        buildWordExcerpt(card.sentenceText, card.word, maxChars = 26)
+                    }
                     val annotated = buildAnnotatedString {
-                        val idx = card.sentenceText.indexOf(card.word)
+                        val idx = excerpt.indexOf(card.word)
                         if (idx >= 0) {
-                            append(card.sentenceText.substring(0, idx))
+                            append(excerpt.substring(0, idx))
                             withStyle(SpanStyle(color = Vermilion, fontWeight = FontWeight.Bold)) {
                                 append(card.word)
                             }
-                            append(card.sentenceText.substring(idx + card.word.length))
+                            append(excerpt.substring(idx + card.word.length))
                         } else {
-                            append(card.sentenceText)
+                            append(excerpt)
                         }
                     }
                     Text(
                         text = annotated,
                         fontFamily = bookFont,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp,
                         color = InkSecondary,
                         textAlign = TextAlign.Center,
-                        maxLines = 3,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
         }
+    }
+}
+
+/**
+ * Extracts a compact excerpt centered around [word] so long clauses never clip the target word
+ * off the back of a Word Box flashcard.
+ */
+internal fun buildWordExcerpt(sentence: String, word: String, maxChars: Int = 26): String {
+    val trimmed = sentence.trim()
+    if (trimmed.isEmpty() || maxChars <= 0) return ""
+    if (trimmed.length <= maxChars) return trimmed
+    if (word.isBlank()) {
+        return if (maxChars <= 1) trimmed.take(maxChars) else trimmed.take(maxChars - 1) + "…"
+    }
+    val idx = trimmed.indexOf(word)
+    if (idx < 0) {
+        return if (maxChars <= 1) trimmed.take(maxChars) else trimmed.take(maxChars - 1) + "…"
+    }
+    if (word.length >= maxChars) return word
+
+    val windowWidth = (maxChars - 2).coerceAtLeast(word.length)
+    val extra = windowWidth - word.length
+    var start = (idx - extra / 2).coerceAtLeast(0)
+    var end = (start + windowWidth).coerceAtMost(trimmed.length)
+    start = (end - windowWidth).coerceAtLeast(0)
+
+    while (true) {
+        val leadEllipsis = if (start > 0) 1 else 0
+        val trailEllipsis = if (end < trimmed.length) 1 else 0
+        if (leadEllipsis + (end - start) + trailEllipsis >= maxChars) break
+        if (end < trimmed.length) {
+            end++
+        } else if (start > 0) {
+            start--
+        } else {
+            break
+        }
+    }
+
+    return buildString {
+        if (start > 0) append('…')
+        append(trimmed, start, end)
+        if (end < trimmed.length) append('…')
     }
 }

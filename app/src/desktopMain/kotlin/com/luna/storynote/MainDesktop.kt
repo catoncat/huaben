@@ -19,6 +19,7 @@ import com.luna.storynote.model.MicIntent
 import com.luna.storynote.model.SoftAnnotation
 import com.luna.storynote.model.StudioDestination
 import com.luna.storynote.model.StudioUiState
+import com.luna.storynote.storage.ShowcaseBookSeeder
 import com.luna.storynote.storage.StoryBookRepository
 import com.luna.storynote.ui.StoryStudioRoot
 import org.jetbrains.skia.Canvas
@@ -54,7 +55,7 @@ fun main(args: Array<String>) {
     }
 
     val env = DesktopPlatformEnvironment()
-    seedShowcaseBookIfEmpty(env)
+    ShowcaseBookSeeder.seedIfFirstLaunch(env.storageRoot, env.privateConfigDir)
     val controller = BookStudioController(env)
 
     application {
@@ -75,30 +76,6 @@ fun main(args: Array<String>) {
             }
         }
     }
-}
-
-private fun seedShowcaseBookIfEmpty(env: DesktopPlatformEnvironment) {
-    val repo = StoryBookRepository(env.storageRoot)
-    if (repo.listBooks().isNotEmpty()) return
-
-    val b = repo.createBlankBook()
-    val demoSentences = listOf(
-        "小恐龙慢慢的走出了房间，他往前走啊走，走啊走，终于来到了大森林里。",
-        "大森林里的树木绿油油的，阳光穿过树叶洒在软软的草地上。",
-        "突然，一只聪明的小狐狸拿着星星地图跳了出来，邀请小恐龙一起去河边探险。",
-        "他们开心地分享着棉花糖和冰淇淋，玩累了才回到温暖的山洞里睡觉。",
-    )
-    var afterId: String? = null
-    for (s in demoSentences) {
-        val (_, clip) = repo.insertSentenceClip(b.id, afterId, s, tempWavFile = null, durationSec = 0.0)
-        afterId = clip.id
-    }
-    repo.updateBookTitleAndCover(b.id, newTitle = "小恐龙来到了大森林里", coverColorIndex = 0, emblemIndex = 1)
-    val fullBook = repo.getBook(b.id)!!
-    val dinoClause = fullBook.clauses.first()
-    val forestClause = fullBook.clauses.firstOrNull { it.text.contains("大森林") } ?: fullBook.clauses.last()
-    repo.toggleCollectWord("小恐龙", listOf("xiǎo", "kǒng", "lóng"), fullBook, dinoClause)
-    repo.toggleCollectWord("大森林", listOf("dà", "sēn", "lín"), fullBook, forestClause)
 }
 
 private fun createSampleWatercolorPng(targetFile: File, width: Int = 720, height: Int = 540) {
@@ -154,7 +131,7 @@ private fun renderVerificationSuite(outDir: File, sampleArtFile: File? = null) {
     try {
         val env = DesktopPlatformEnvironment(storageRoot = tmp)
         HanziStrokeRepository.ensureLoaded { env.openStrokeAssetStream() }
-        seedShowcaseBookIfEmpty(env)
+        ShowcaseBookSeeder.seedIfFirstLaunch(env.storageRoot, tmp)
         val repo = StoryBookRepository(env.storageRoot)
         val illustratedBook = repo.listBooks().first()
 
@@ -285,10 +262,11 @@ private fun renderVerificationSuite(outDir: File, sampleArtFile: File? = null) {
             MaterialTheme { StoryStudioRoot(settingsState, controller) }
         }
         val foxClause = mainBook.clauses.firstOrNull { it.text.contains("小狐狸") } ?: mainBook.clauses.last()
+        val starMapClause = mainBook.clauses.firstOrNull { it.text.contains("星星地图") } ?: mainBook.clauses.last()
         val candyClause = mainBook.clauses.firstOrNull { it.text.contains("棉花糖") } ?: mainBook.clauses.last()
         val caveClause = mainBook.clauses.firstOrNull { it.text.contains("山洞") } ?: mainBook.clauses.last()
         repo.addWordBoxCard("小狐狸", listOf("xiǎo", "hú", "li"), mainBook, foxClause)
-        repo.addWordBoxCard("星星地图", listOf("xīng", "xīng", "dì", "tú"), mainBook, foxClause)
+        repo.addWordBoxCard("星星地图", listOf("xīng", "xīng", "dì", "tú"), mainBook, starMapClause)
         repo.addWordBoxCard("棉花糖", listOf("mián", "huā", "táng"), mainBook, candyClause)
         repo.addWordBoxCard("温暖", listOf("wēn", "nuǎn"), mainBook, caveClause)
         val richWords = repo.listCollectedWords()

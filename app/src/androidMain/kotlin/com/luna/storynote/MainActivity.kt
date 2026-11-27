@@ -3,6 +3,7 @@ package com.luna.storynote
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -19,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import com.luna.storynote.model.StudioDestination
+import com.luna.storynote.storage.ShowcaseBookSeeder
 import com.luna.storynote.ui.StoryStudioRoot
 
 class MainActivity : ComponentActivity() {
@@ -31,7 +33,11 @@ class MainActivity : ComponentActivity() {
     ) { granted ->
         val cb = pendingGrantedCallback
         pendingGrantedCallback = null
-        if (granted) cb?.invoke()
+        if (granted) {
+            cb?.invoke()
+        } else {
+            Toast.makeText(this, "需要开启麦克风权限才能讲故事哦", Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,6 +47,7 @@ class MainActivity : ComponentActivity() {
             appContext = applicationContext,
             activityProvider = { this },
         )
+        ShowcaseBookSeeder.seedIfFirstLaunch(env.storageRoot, env.privateConfigDir)
         controller = BookStudioController(
             env = env,
             ensureMicPermission = { onGranted ->

@@ -187,7 +187,11 @@ internal fun HardcoverBookshelfScreen(
     }
 
     bookPendingDelete?.let { target ->
-        ModalPaperSheet(onDismiss = { bookPendingDelete = null }) {
+        var confirmDelete by remember(target.id) { mutableStateOf(false) }
+        ModalPaperSheet(onDismiss = {
+            confirmDelete = false
+            bookPendingDelete = null
+        }) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = BookPaper,
@@ -282,22 +286,27 @@ internal fun HardcoverBookshelfScreen(
                     }
                     Surface(
                         shape = CircleShape,
-                        color = VermilionSoft,
-                        border = BorderStroke(1.dp, Vermilion.copy(alpha = 0.35f)),
+                        color = if (confirmDelete) Vermilion else VermilionSoft,
+                        border = if (confirmDelete) null else BorderStroke(1.dp, Vermilion.copy(alpha = 0.35f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(CircleShape)
                             .springPressScale {
-                                controller.deleteBook(target.id)
-                                bookPendingDelete = null
+                                if (!confirmDelete) {
+                                    confirmDelete = true
+                                } else {
+                                    confirmDelete = false
+                                    controller.deleteBook(target.id)
+                                    bookPendingDelete = null
+                                }
                             },
                     ) {
                         Box(modifier = Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
                             Text(
-                                text = "移除书本",
+                                text = if (confirmDelete) "再点一次确认移除（不可恢复）" else "移除书本",
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Vermilion,
+                                color = if (confirmDelete) BookPaper else Vermilion,
                             )
                         }
                     }

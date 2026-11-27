@@ -7,6 +7,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luna.storynote.decodeFileToImageBitmap
+import com.luna.storynote.literacy.RubyClusterer
 import com.luna.storynote.model.StoryBook
 import com.luna.storynote.ui.icons.BookFoilEmblem
 import com.luna.storynote.ui.icons.IconPalette
@@ -140,9 +143,9 @@ internal fun HardcoverJournalCard(
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    Color(0x281B1510),
-                                    Color(0x101B1510),
-                                    Color(0x521B1510),
+                                    Color(0x0A1B1510),
+                                    Color(0x061B1510),
+                                    Color(0x401B1510),
                                 ),
                             ),
                         ),
@@ -164,62 +167,124 @@ internal fun HardcoverJournalCard(
                     ),
             )
 
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp)
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(if (coverBitmap != null) Color(0x441B1510) else Color.Transparent)
-                    .springPressScale(pressedScale = 0.88f, onClick = onCycleCloth),
-                contentAlignment = Alignment.Center,
-            ) {
-                IconPalette(color = FoilGold.copy(alpha = 0.9f), size = 16.dp)
-            }
+            val pageCnt = book.paginate().size
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 24.dp, end = 14.dp, top = 24.dp, bottom = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                if (coverBitmap == null) {
+            if (coverBitmap == null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .springPressScale(pressedScale = 0.88f, onClick = onCycleCloth),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    IconPalette(color = FoilGold.copy(alpha = 0.9f), size = 16.dp)
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 24.dp, end = 14.dp, top = 24.dp, bottom = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
                     BookFoilEmblem(
                         emblemIndex = book.emblemIndex,
                         color = FoilGold,
                         size = 32.dp,
                     )
-                } else {
-                    Box(modifier = Modifier.size(10.dp))
-                }
 
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                    color = TitlePlatePaper.copy(alpha = 0.96f),
-                    border = BorderStroke(1.dp, FoilGold),
-                    shadowElevation = 2.dp,
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        color = TitlePlatePaper.copy(alpha = 0.96f),
+                        border = BorderStroke(1.dp, FoilGold),
+                        shadowElevation = 2.dp,
                     ) {
-                        RubyCoverPlateTitle(
-                            title = book.title,
-                            bookFont = bookFont,
-                        )
+                        Box(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            RubyCoverPlateTitle(
+                                title = book.title,
+                                bookFont = bookFont,
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "${pageCnt} 页",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = FoilGold.copy(alpha = 0.92f),
+                    )
+                }
+            } else {
+                // Keep the top 65–70%+ open for the watercolor illustration by docking a compact rice-paper strip at the bottom.
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 6.dp, bottom = 6.dp),
+                ) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = TitlePlatePaper.copy(alpha = 0.90f),
+                        border = BorderStroke(0.8.dp, FoilGold.copy(alpha = 0.85f)),
+                        shadowElevation = 2.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            CompactRubyCoverTitle(
+                                title = book.title,
+                                bookFont = bookFont,
+                            )
+                            Text(
+                                text = "${pageCnt} 页",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = InkPinyin,
+                            )
+                        }
                     }
                 }
-
-                val pageCnt = book.paginate().size
-                Text(
-                    text = "${pageCnt} 页",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = FoilGold.copy(alpha = 0.92f),
-                )
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CompactRubyCoverTitle(
+    title: String,
+    bookFont: FontFamily,
+    modifier: Modifier = Modifier,
+) {
+    val clusters = remember(title) { RubyClusterer.annotateAndCluster(title) }
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        for (cluster in clusters) {
+            ClusterCellRow(
+                cluster = cluster,
+                bookFont = bookFont,
+                hanziSize = 13.5.sp,
+                pinyinSize = 8.2.sp,
+                hanziWeight = FontWeight.Bold,
+                hanziColor = InkPrimary,
+                pinyinColor = InkPinyin,
+                minHanziWidth = 17.dp,
+                pinyinMinHeight = 11.dp,
+                cellBackground = { Color.Transparent },
+                onClickCell = null,
+            )
         }
     }
 }
