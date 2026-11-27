@@ -265,26 +265,24 @@ private fun CompactRubyCoverTitle(
     bookFont: FontFamily,
     modifier: Modifier = Modifier,
 ) {
-    val clusters = remember(title) { RubyClusterer.annotateAndCluster(title) }
+    val wordGroups = remember(title) {
+        groupClustersByWord(title, RubyClusterer.annotateAndCluster(title))
+    }
     FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Center,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        for (cluster in clusters) {
-            ClusterCellRow(
-                cluster = cluster,
-                bookFont = bookFont,
-                hanziSize = 13.5.sp,
-                pinyinSize = 8.2.sp,
-                hanziWeight = FontWeight.Bold,
-                hanziColor = InkPrimary,
-                pinyinColor = InkPinyin,
-                minHanziWidth = 17.dp,
-                pinyinMinHeight = 11.dp,
-                cellBackground = { Color.Transparent },
-                onClickCell = null,
-            )
-        }
+        RubyWordGroupsContent(
+            wordGroups = wordGroups,
+            bookFont = bookFont,
+            hanziSize = 13.5.sp,
+            pinyinSize = 8.2.sp,
+            hanziWeight = FontWeight.Bold,
+            hanziColor = InkPrimary,
+            pinyinColor = InkPinyin,
+            minHanziWidth = 17.dp,
+            pinyinMinHeight = 11.dp,
+        )
     }
 }

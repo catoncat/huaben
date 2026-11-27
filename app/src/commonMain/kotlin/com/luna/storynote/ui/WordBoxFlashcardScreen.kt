@@ -159,6 +159,7 @@ private fun FlippableWordCard(
     onFlip: () -> Unit,
 ) {
     val isInstantFlipped = isFlipped && initialFlipped
+    val pinyinFont = rememberPlatformPinyinFontFamily()
     val rotY by animateFloatAsState(
         targetValue = if (isFlipped) 180f else 0f,
         animationSpec = spring(dampingRatio = 0.76f, stiffness = 340f),
@@ -204,7 +205,7 @@ private fun FlippableWordCard(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = card.pinyins.joinToString(" "),
-                        fontFamily = FontFamily.SansSerif,
+                        fontFamily = pinyinFont,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = JadeInk,
