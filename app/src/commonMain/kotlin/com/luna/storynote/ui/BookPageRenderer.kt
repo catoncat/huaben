@@ -1,8 +1,6 @@
 package com.luna.storynote.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -20,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -36,10 +35,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -69,11 +70,7 @@ internal fun TwoPageIllustratedSpread(
     onTapPageBlank: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(BookPaper),
-    ) {
+    Box(modifier = modifier.fillMaxSize().background(BookPaper)) {
         Row(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
@@ -82,20 +79,26 @@ internal fun TwoPageIllustratedSpread(
                     .padding(start = 28.dp, end = 16.dp, top = topClearance, bottom = 78.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if (illustrationBitmap != null) {
-                    InteractiveIllustrationSlot(
+                when {
+                    illustrationBitmap != null -> InteractiveIllustrationSlot(
                         book = book,
                         pageIndex = page.pageIndex,
                         bitmap = illustrationBitmap,
                         isAiConfigured = uiState.isAiConfigured,
                         isIllustratingAny = uiState.illustratingPageIndex != null,
+                        onTapArtwork = { page.clauseIds.firstOrNull()?.let { controller.playClauseById(it) } },
                         onRegenerate = { controller.illustrateCurrentPage() },
                         onOpenHistory = { controller.openTimeMachine() },
                         modifier = Modifier.fillMaxSize(),
                     )
-                } else if (isIllustrating) {
-                    IllustrationGeneratingPlaceholder(
+                    isIllustrating -> IllustrationGeneratingPlaceholder(
                         pageIndex = page.pageIndex,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    uiState.isAiConfigured && book.clauses.isNotEmpty() -> EmptyWatercolorArtFrame(
+                        pageIndex = page.pageIndex,
+                        enabled = uiState.illustratingPageIndex == null,
+                        onRequestIllustrate = { controller.illustrateCurrentPage() },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -107,25 +110,18 @@ internal fun TwoPageIllustratedSpread(
                     .fillMaxHeight()
                     .background(
                         Brush.horizontalGradient(
-                            listOf(
-                                BookPaper,
-                                Color(0xFFEDE6D8),
-                                Color(0xFFE3DAC8),
-                                Color(0xFFEDE6D8),
-                                BookPaper,
-                            ),
+                            listOf(BookPaper, Color(0xFFEDE6D8), Color(0xFFE3DAC8), Color(0xFFEDE6D8), BookPaper),
                         ),
                     ),
             )
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-            ) {
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                 BookPageInterior(
                     book = book,
                     page = page,
+                    pageCount = 1,
+                    showPortraitPageDots = false,
+                    onSelectPage = {},
                     topIllustration = null,
                     isIllustrating = false,
                     generousMargins = false,
@@ -146,6 +142,9 @@ internal fun TwoPageIllustratedSpread(
 internal fun SingleHardcoverPageSheet(
     book: StoryBook,
     page: BookPage,
+    pageCount: Int,
+    showPortraitPageDots: Boolean,
+    onSelectPage: (Int) -> Unit,
     illustrationBitmap: ImageBitmap?,
     isIllustrating: Boolean,
     isLandscapeCentered: Boolean,
@@ -159,25 +158,22 @@ internal fun SingleHardcoverPageSheet(
 ) {
     val maxColumnWidth = if (isLandscapeCentered) 640.dp else 620.dp
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(BookPaper),
+        modifier = modifier.fillMaxSize().background(BookPaper),
         contentAlignment = Alignment.TopCenter,
     ) {
-        Box(
-            modifier = Modifier
-                .widthIn(max = maxColumnWidth)
-                .fillMaxSize(),
-        ) {
+        Box(modifier = Modifier.widthIn(max = maxColumnWidth).fillMaxSize()) {
             BookPageInterior(
                 book = book,
                 page = page,
+                pageCount = pageCount,
+                showPortraitPageDots = showPortraitPageDots,
+                onSelectPage = onSelectPage,
                 topIllustration = illustrationBitmap,
                 isIllustrating = isIllustrating,
                 generousMargins = isLandscapeCentered && illustrationBitmap == null && !isIllustrating,
                 isLastPage = isLastPage,
                 topClearance = topClearance,
-                bottomMicClearance = if (isLandscapeCentered) 80.dp else 86.dp,
+                bottomMicClearance = if (isLandscapeCentered) 80.dp else 88.dp,
                 onTapPageBlank = onTapPageBlank,
                 uiState = uiState,
                 controller = controller,
@@ -191,6 +187,9 @@ internal fun SingleHardcoverPageSheet(
 private fun BookPageInterior(
     book: StoryBook,
     page: BookPage,
+    pageCount: Int,
+    showPortraitPageDots: Boolean,
+    onSelectPage: (Int) -> Unit,
     topIllustration: ImageBitmap?,
     isIllustrating: Boolean,
     generousMargins: Boolean,
@@ -206,9 +205,7 @@ private fun BookPageInterior(
     val replacingClauseId = (uiState.activeMicIntent as? MicIntent.ReplaceClause)?.clauseId
     val draftForFlow = if (uiState.activeMicIntent is MicIntent.WriteAtCursor || replacingClauseId != null) {
         uiState.liveDraftText
-    } else {
-        ""
-    }
+    } else ""
     val landedClauseId = (uiState.lastMotionEvent as? UiMotionEvent.ClauseLanded)?.clauseId
     val revisedClauseId = (uiState.lastMotionEvent as? UiMotionEvent.ClauseRevised)?.clauseId
     val voiceRevisingClauseId = (uiState.activeMicIntent as? MicIntent.VoiceRevision)?.clauseId
@@ -220,10 +217,7 @@ private fun BookPageInterior(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) {
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                 val tailId = page.clauseIds.lastOrNull() ?: lastClauseOnBook
                 controller.moveCursorAfter(tailId)
                 onTapPageBlank()
@@ -245,12 +239,7 @@ private fun BookPageInterior(
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(
-                        start = sidePad,
-                        end = sidePad,
-                        top = 6.dp,
-                        bottom = 10.dp,
-                    ),
+                    .padding(start = sidePad, end = sidePad, top = 6.dp, bottom = 10.dp),
             ) {
                 if (topIllustration != null) {
                     InteractiveIllustrationSlot(
@@ -259,19 +248,16 @@ private fun BookPageInterior(
                         bitmap = topIllustration,
                         isAiConfigured = uiState.isAiConfigured,
                         isIllustratingAny = uiState.illustratingPageIndex != null,
+                        onTapArtwork = { page.clauseIds.firstOrNull()?.let { controller.playClauseById(it) } },
                         onRegenerate = { controller.illustrateCurrentPage() },
                         onOpenHistory = { controller.openTimeMachine() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(illusHeight),
+                        modifier = Modifier.fillMaxWidth().height(illusHeight),
                     )
                     Spacer(Modifier.height(14.dp))
                 } else if (isIllustrating) {
                     IllustrationGeneratingPlaceholder(
                         pageIndex = page.pageIndex,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(illusHeight),
+                        modifier = Modifier.fillMaxWidth().height(illusHeight),
                     )
                     Spacer(Modifier.height(14.dp))
                 }
@@ -279,9 +265,7 @@ private fun BookPageInterior(
                 if (page.pageIndex == 0) {
                     val displayedTitle = if (isSpeakingTitle && uiState.liveDraftText.isNotBlank()) {
                         uiState.liveDraftText
-                    } else {
-                        book.title
-                    }
+                    } else book.title
                     BookTitleBlock(
                         title = displayedTitle,
                         isSpeakingTitle = isSpeakingTitle,
@@ -295,11 +279,12 @@ private fun BookPageInterior(
                 }
 
                 if (page.paragraphs.isEmpty() && cursorAtBookEnd) {
-                    Row(modifier = Modifier.padding(start = 48.dp, top = 8.dp)) {
-                        BreathingInkCursorWithDraft(
-                            liveDraftText = draftForFlow,
-                            bookFont = bookFont,
-                        )
+                    if (draftForFlow.isBlank() && !uiState.isRecording) {
+                        EmptyPageDinoPrompt(bookFont = bookFont)
+                    } else {
+                        Row(modifier = Modifier.padding(start = 48.dp, top = 8.dp)) {
+                            BreathingInkCursorWithDraft(liveDraftText = draftForFlow, bookFont = bookFont)
+                        }
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -327,29 +312,15 @@ private fun BookPageInterior(
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
 
-            val isJustStamped = uiState.newlyStampedPage == page.pageIndex
-            val stampScale by animateFloatAsState(
-                targetValue = if (isJustStamped) 1.28f else 1.0f,
-                animationSpec = spring(dampingRatio = 0.52f, stiffness = 380f),
-                label = "pageStamp",
+            PageFooterIndicator(
+                pageIndex = page.pageIndex,
+                pageCount = pageCount,
+                showPortraitPageDots = showPortraitPageDots,
+                isJustStamped = uiState.newlyStampedPage == page.pageIndex,
+                onSelectPage = onSelectPage,
             )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp, bottom = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "— ${page.pageIndex + 1} —",
-                    fontFamily = FontFamily.Serif,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (isJustStamped) FontWeight.Bold else FontWeight.Normal,
-                    color = if (isJustStamped) Vermilion else InkSubtle,
-                    modifier = Modifier.scale(stampScale),
-                )
-            }
 
             Spacer(Modifier.height(bottomMicClearance))
         }
@@ -363,6 +334,7 @@ private fun InteractiveIllustrationSlot(
     bitmap: ImageBitmap,
     isAiConfigured: Boolean,
     isIllustratingAny: Boolean,
+    onTapArtwork: () -> Unit,
     onRegenerate: () -> Unit,
     onOpenHistory: () -> Unit,
     modifier: Modifier = Modifier,
@@ -371,27 +343,42 @@ private fun InteractiveIllustrationSlot(
     val versionCount = remember(book.illustrations, pageIndex) {
         book.illustrations.count { it.pageIndex == pageIndex }
     }
+    val hasMenuOptions = isAiConfigured || versionCount > 1
+
     Box(
-        modifier = modifier.clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-        ) {
-            if (isAiConfigured || versionCount > 1) showMenu = !showMenu
+        modifier = modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+            if (showMenu) showMenu = false else onTapArtwork()
         },
         contentAlignment = Alignment.Center,
     ) {
-        BookIllustrationPanel(
-            pageIndex = pageIndex,
-            bitmap = bitmap,
-            modifier = Modifier.fillMaxSize(),
-        )
+        BookIllustrationPanel(pageIndex = pageIndex, bitmap = bitmap, modifier = Modifier.fillMaxSize())
+
+        if (hasMenuOptions) {
+            Surface(
+                shape = CircleShape,
+                color = BookPaper.copy(alpha = if (showMenu) 0.96f else 0.78f),
+                border = BorderStroke(1.dp, BookOutline.copy(alpha = 0.75f)),
+                shadowElevation = if (showMenu) 4.dp else 1.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp)
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .testTag("illustration_actions_toggle_$pageIndex")
+                    .semantics { contentDescription = "插图选项" }
+                    .springPressScale(pressedScale = 0.90f) { showMenu = !showMenu },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    IconIllustratePage(color = if (showMenu) Vermilion else InkSecondary, size = 14.dp)
+                }
+            }
+        }
+
         AnimatedVisibility(
-            visible = showMenu && (isAiConfigured || versionCount > 1),
+            visible = showMenu && hasMenuOptions,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 10.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
         ) {
             Surface(
                 shape = CircleShape,

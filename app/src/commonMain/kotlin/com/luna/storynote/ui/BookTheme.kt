@@ -22,7 +22,7 @@ internal val InkDraftWet = Color(0xFF5C4E42)
 // Accents & Highlights
 internal val Vermilion = Color(0xFFD44A2E)
 internal val VermilionSoft = Color(0xFFFAEDE8)
-internal val HighlightSun = Color(0xFFF9EED5)
+internal val HighlightSun = Color(0xFFFCE2AC)
 internal val HighlightWord = Color(0xFFF5E3C3)
 internal val JadeInk = Color(0xFF2B6E57)
 internal val JadeSoft = Color(0xFFE7F3EE)

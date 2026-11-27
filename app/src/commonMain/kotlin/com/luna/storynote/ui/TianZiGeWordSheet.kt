@@ -2,11 +2,9 @@ package com.luna.storynote.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,7 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -27,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -84,9 +82,7 @@ internal fun resolveCandidateReplacement(
         val lastIdx = (word.length - 1).coerceAtLeast(0)
         val targetOffset = if (isSoftPriority && inspection.softAnnotationOffsetInWord != null) {
             inspection.softAnnotationOffsetInWord.coerceIn(0, lastIdx)
-        } else {
-            selectedCharIdx.coerceIn(0, lastIdx)
-        }
+        } else selectedCharIdx.coerceIn(0, lastIdx)
         return CandidateReplacement.SingleChar(targetOffset, trimmedCand)
     }
     return CandidateReplacement.WholeWord(trimmedCand)
@@ -109,11 +105,7 @@ internal fun rankHomophoneCandidates(
     val soft = inspection.softSuggestion?.trim()?.takeIf {
         it.isNotEmpty() && it != word && it != (targetSnippet ?: activeChar.toString())
     }
-    return if (soft != null) {
-        (listOf(soft) + base).distinct().take(6)
-    } else {
-        base.distinct().take(6)
-    }
+    return if (soft != null) (listOf(soft) + base).distinct().take(6) else base.distinct().take(6)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -124,6 +116,7 @@ fun TianZiGeWordOverlay(
     controller: BookStudioController,
     bookFont: FontFamily,
 ) {
+    val pinyinFont = rememberPlatformPinyinFontFamily()
     val word = inspection.span.word
     val pinyins = inspection.span.pinyins
     val initialIdx = inspection.initialCharIndexInWord.coerceIn(0, (word.length - 1).coerceAtLeast(0))
@@ -131,6 +124,12 @@ fun TianZiGeWordOverlay(
         mutableIntStateOf(initialIdx)
     }
     var replayTrigger by remember(word, selectedCharIdx) { mutableIntStateOf(0) }
+    var showAllHomophones by remember(inspection.clauseId, inspection.span.startCharIndex, word) {
+        mutableStateOf(false)
+    }
+    var pendingHomophone by remember(inspection.clauseId, inspection.span.startCharIndex, word, selectedCharIdx) {
+        mutableStateOf<String?>(null)
+    }
 
     val activeChar = word.getOrElse(selectedCharIdx) { word.first() }
     val activePinyin = pinyins.getOrElse(selectedCharIdx) { "" }
@@ -142,10 +141,14 @@ fun TianZiGeWordOverlay(
     val displayedHomophones = remember(inspection, singleCharHomophones, activeChar) {
         rankHomophoneCandidates(inspection, singleCharHomophones, activeChar)
     }
+    val softTrimmed = inspection.softSuggestion?.trim()?.takeIf { it.isNotEmpty() }
+    val softCandidate = displayedHomophones.firstOrNull { softTrimmed != null && it.trim() == softTrimmed }
+    val otherHomophones = remember(displayedHomophones, softCandidate) {
+        if (softCandidate != null) displayedHomophones.filterNot { it == softCandidate } else displayedHomophones
+    }
 
     val isCollected = uiState.collectedWords.any { it.word == word }
     val isListeningForWordSwap = uiState.activeMicIntent is MicIntent.ReplaceWord
-
     val bookmarkScale = remember { Animatable(1f) }
     LaunchedEffect(isCollected) {
         if (isCollected) {
@@ -154,19 +157,30 @@ fun TianZiGeWordOverlay(
         }
     }
 
-    ModalPaperSheet(
-        onDismiss = { controller.dismissSelectionAndPopovers() },
-        scrimMaxAlpha = 0.38f,
-    ) {
+    fun applyReplacement(cand: String) {
+        when (val action = resolveCandidateReplacement(inspection, selectedCharIdx, cand)) {
+            is CandidateReplacement.WholeWord -> controller.applyHomophoneReplacement(inspection, action.candidate)
+            is CandidateReplacement.SingleChar -> controller.applySingleCharHomophoneReplacement(
+                inspection = inspection,
+                charOffsetInWord = action.charOffsetInWord,
+                candidateChar = action.candidateChar,
+            )
+            is CandidateReplacement.ClauseSpan -> controller.applyClauseSpanReplacement(
+                clauseId = inspection.clauseId,
+                startIndex = action.startIndexInClause,
+                endIndex = action.endIndexInClause,
+                replacement = action.candidate,
+            )
+        }
+    }
+
+    ModalPaperSheet(onDismiss = { controller.dismissSelectionAndPopovers() }, scrimMaxAlpha = 0.38f) {
         Surface(
             modifier = Modifier
                 .padding(20.dp)
                 .widthIn(max = 460.dp)
                 .fillMaxWidth()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) {},
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
             shape = RoundedCornerShape(26.dp),
             color = BookPaper,
             border = BorderStroke(1.5.dp, BookOutline),
@@ -194,18 +208,8 @@ fun TianZiGeWordOverlay(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
-                                    Text(
-                                        text = pinyins.getOrElse(idx) { "" },
-                                        fontSize = 11.sp,
-                                        color = InkPinyin,
-                                    )
-                                    Text(
-                                        text = word[idx].toString(),
-                                        fontFamily = bookFont,
-                                        fontSize = 22.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = InkPrimary,
-                                    )
+                                    Text(pinyins.getOrElse(idx) { "" }, fontFamily = pinyinFont, fontSize = 11.sp, color = InkPinyin)
+                                    Text(word[idx].toString(), fontFamily = bookFont, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = InkPrimary)
                                 }
                             }
                         }
@@ -215,38 +219,21 @@ fun TianZiGeWordOverlay(
                         CircularChromeIconButton(
                             onClick = { controller.env.speakStandardWord(word) },
                             containerColor = BookPaperWarm,
-                            modifier = Modifier
-                                .testTag("word_sheet_speak")
-                                .semantics { contentDescription = "读音" },
-                        ) {
-                            IconSpeakerMandarin(color = InkPrimary, size = 19.dp)
-                        }
+                            modifier = Modifier.testTag("word_sheet_speak").semantics { contentDescription = "读音" },
+                        ) { IconSpeakerMandarin(color = InkPrimary, size = 19.dp) }
                         CircularChromeIconButton(
                             onClick = { controller.toggleCollectWord(inspection) },
                             containerColor = if (isCollected) JadeSoft else BookPaperWarm,
                             modifier = Modifier
-                                .graphicsLayer {
-                                    scaleX = bookmarkScale.value
-                                    scaleY = bookmarkScale.value
-                                }
+                                .graphicsLayer { scaleX = bookmarkScale.value; scaleY = bookmarkScale.value }
                                 .testTag("word_sheet_collect")
                                 .semantics { contentDescription = "加入字词盒" },
-                        ) {
-                            IconWordBoxDeck(
-                                filled = isCollected,
-                                color = if (isCollected) JadeInk else InkPrimary,
-                                size = 19.dp,
-                            )
-                        }
+                        ) { IconWordBoxDeck(filled = isCollected, color = if (isCollected) JadeInk else InkPrimary, size = 19.dp) }
                         CircularChromeIconButton(
                             onClick = { controller.dismissSelectionAndPopovers() },
                             containerColor = BookPaperWarm,
-                            modifier = Modifier
-                                .testTag("word_sheet_close")
-                                .semantics { contentDescription = "关闭" },
-                        ) {
-                            IconCloseCross(color = InkSubtle, size = 15.dp)
-                        }
+                            modifier = Modifier.testTag("word_sheet_close").semantics { contentDescription = "关闭" },
+                        ) { IconCloseCross(color = InkSubtle, size = 15.dp) }
                     }
                 }
 
@@ -268,18 +255,10 @@ fun TianZiGeWordOverlay(
                         },
                     )
 
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        PinyinSpellingStage(spelling = spelling)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        PinyinSpellingStage(spelling = spelling, pinyinFont = pinyinFont)
                         if (glyph != null) {
-                            Text(
-                                text = "${glyph.strokes.size} 画",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = InkSubtle,
-                            )
+                            Text("${glyph.strokes.size} 画", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = InkSubtle)
                         }
                     }
                 }
@@ -298,41 +277,50 @@ fun TianZiGeWordOverlay(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        for (cand in displayedHomophones) {
-                            val isSoftPriority = cand.trim() == inspection.softSuggestion?.trim()
+                        if (softCandidate != null) {
+                            HomophoneCandidateChip(
+                                candidate = softCandidate,
+                                bookFont = bookFont,
+                                isSoftPriority = true,
+                                isArmedConfirm = false,
+                                onClick = { applyReplacement(softCandidate) },
+                            )
+                        }
+                        if (!showAllHomophones && otherHomophones.isNotEmpty()) {
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isSoftPriority) HighlightSun else BookPaperWarm,
-                                border = BorderStroke(1.dp, if (isSoftPriority) TianZiRed else BookOutline),
+                                shape = CircleShape,
+                                color = BookPaperWarm,
+                                border = BorderStroke(1.dp, BookOutline),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .springPressScale(pressedScale = 0.92f) {
-                                        when (val action = resolveCandidateReplacement(inspection, selectedCharIdx, cand)) {
-                                            is CandidateReplacement.WholeWord ->
-                                                controller.applyHomophoneReplacement(inspection, action.candidate)
-                                            is CandidateReplacement.SingleChar ->
-                                                controller.applySingleCharHomophoneReplacement(
-                                                    inspection = inspection,
-                                                    charOffsetInWord = action.charOffsetInWord,
-                                                    candidateChar = action.candidateChar,
-                                                )
-                                            is CandidateReplacement.ClauseSpan ->
-                                                controller.applyClauseSpanReplacement(
-                                                    clauseId = inspection.clauseId,
-                                                    startIndex = action.startIndexInClause,
-                                                    endIndex = action.endIndexInClause,
-                                                    replacement = action.candidate,
-                                                )
-                                        }
-                                    },
+                                    .clip(CircleShape)
+                                    .testTag("word_sheet_toggle_homophones")
+                                    .springPressScale(pressedScale = 0.94f) { showAllHomophones = true },
                             ) {
                                 Text(
-                                    text = cand,
-                                    fontFamily = bookFont,
-                                    fontSize = 18.sp,
+                                    text = if (softCandidate != null) "更多同音字" else "换同音字",
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = InkPrimary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    color = InkSecondary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        } else if (showAllHomophones) {
+                            for (cand in otherHomophones) {
+                                val isArmed = pendingHomophone == cand
+                                HomophoneCandidateChip(
+                                    candidate = cand,
+                                    bookFont = bookFont,
+                                    isSoftPriority = false,
+                                    isArmedConfirm = isArmed,
+                                    onClick = {
+                                        if (isArmed) {
+                                            pendingHomophone = null
+                                            applyReplacement(cand)
+                                        } else {
+                                            pendingHomophone = cand
+                                            controller.env.speakStandardWord(cand)
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -349,11 +337,8 @@ fun TianZiGeWordOverlay(
                             .testTag("word_sheet_mic")
                             .semantics { contentDescription = "重念换词" }
                             .springPressScale(pressedScale = 0.92f) {
-                                if (isListeningForWordSwap) {
-                                    controller.stopRecording()
-                                } else {
-                                    controller.startRespeakWord(inspection.clauseId, inspection.span)
-                                }
+                                if (isListeningForWordSwap) controller.stopRecording()
+                                else controller.startRespeakWord(inspection.clauseId, inspection.span)
                             },
                     ) {
                         Row(
@@ -377,49 +362,76 @@ fun TianZiGeWordOverlay(
     }
 }
 
+@Composable
+private fun HomophoneCandidateChip(
+    candidate: String,
+    bookFont: FontFamily,
+    isSoftPriority: Boolean,
+    isArmedConfirm: Boolean,
+    onClick: () -> Unit,
+) {
+    val bgColor = when {
+        isArmedConfirm -> VermilionSoft
+        isSoftPriority -> HighlightSun
+        else -> BookPaperWarm
+    }
+    val borderColor = when {
+        isArmedConfirm -> Vermilion
+        isSoftPriority -> TianZiRed
+        else -> BookOutline
+    }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = bgColor,
+        border = BorderStroke(if (isArmedConfirm) 1.5.dp else 1.dp, borderColor),
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .springPressScale(pressedScale = 0.92f, onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(candidate, fontFamily = bookFont, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = if (isArmedConfirm) Vermilion else InkPrimary)
+            if (isArmedConfirm) {
+                Text("换", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Vermilion)
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PinyinSpellingStage(spelling: PinyinSpellingBreakdown) {
+private fun PinyinSpellingStage(spelling: PinyinSpellingBreakdown, pinyinFont: FontFamily) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (spelling.isWholeSyllable) {
             Surface(shape = CircleShape, color = JadeSoft) {
-                Text(
-                    text = "整体认读",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = JadeInk,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                )
+                Text("整体认读", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = JadeInk, modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp))
             }
-            SpellingTile(text = spelling.fullSyllable, highlight = true)
+            SpellingTile(text = spelling.fullSyllable, highlight = true, pinyinFont = pinyinFont)
         } else if (spelling.initial.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                SpellingTile(text = spelling.initial, highlight = false)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SpellingTile(text = spelling.initial, highlight = false, pinyinFont = pinyinFont)
                 Text("·", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = InkSubtle, modifier = Modifier.align(Alignment.CenterVertically))
                 if (spelling.medial.isNotEmpty()) {
-                    SpellingTile(text = spelling.medial, highlight = false)
+                    SpellingTile(text = spelling.medial, highlight = false, pinyinFont = pinyinFont)
                     Text("·", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = InkSubtle, modifier = Modifier.align(Alignment.CenterVertically))
                 }
-                SpellingTile(text = spelling.finalPart, highlight = false)
+                SpellingTile(text = spelling.finalPart, highlight = false, pinyinFont = pinyinFont)
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("→", fontSize = 16.sp, color = InkSubtle)
-                SpellingTile(text = spelling.fullSyllable, highlight = true)
+                SpellingTile(text = spelling.fullSyllable, highlight = true, pinyinFont = pinyinFont)
             }
         } else {
-            SpellingTile(text = spelling.fullSyllable, highlight = true)
+            SpellingTile(text = spelling.fullSyllable, highlight = true, pinyinFont = pinyinFont)
         }
     }
 }
 
 @Composable
-private fun SpellingTile(text: String, highlight: Boolean) {
+private fun SpellingTile(text: String, highlight: Boolean, pinyinFont: FontFamily) {
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = if (highlight) VermilionSoft else BookPaperWarm,
@@ -427,7 +439,7 @@ private fun SpellingTile(text: String, highlight: Boolean) {
     ) {
         Text(
             text = text,
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = pinyinFont,
             fontSize = if (highlight) 22.sp else 18.sp,
             fontWeight = FontWeight.Bold,
             color = if (highlight) Vermilion else InkPrimary,

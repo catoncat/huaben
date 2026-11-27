@@ -5,8 +5,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -16,11 +14,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -59,6 +57,8 @@ import com.luna.storynote.model.StoryBook
 import com.luna.storynote.model.StudioUiState
 import com.luna.storynote.ui.icons.BraunTactileMicButton
 import com.luna.storynote.ui.icons.IconChevronBack
+import com.luna.storynote.ui.icons.IconCloseCross
+import com.luna.storynote.ui.icons.IconRotateCcw
 import com.luna.storynote.ui.icons.IconSparkStar
 import com.luna.storynote.ui.motion.isLandscapeSpreadWidth
 import com.luna.storynote.ui.motion.pagerPageDepth
@@ -86,13 +86,9 @@ fun InteractiveBookSpreadScreen(
         val isLandscapeSpread = isLandscapeSpreadWidth(maxWidth, maxHeight)
         val isNarrowPhone = maxWidth < 560.dp
         val showDesktopPageChevrons = maxWidth >= 760.dp
-        // On mobile phones, open 100% pure immersive paper; tapping the page smoothly reveals the single-row bar!
-        var chromeVisible by remember(book.id, isNarrowPhone) { mutableStateOf(!isNarrowPhone) }
-        val topBarVisible = chromeVisible ||
-            uiState.isFullBookPlaying ||
-            uiState.illustratingPageIndex != null ||
-            uiState.isVoiceSparkSpeaking
-        val topClearance = if (isNarrowPhone) 14.dp else 56.dp
+        val showPortraitPageDots = pageCount > 1 && !showDesktopPageChevrons
+        // Top reader chrome stays visible across phones and tablets with dedicated top clearance so artwork is never covered
+        val topClearance = if (isNarrowPhone) 58.dp else 56.dp
         val targetPage = uiState.currentPageIndex.coerceIn(0, pageCount - 1)
         val pagerState = rememberPagerState(
             initialPage = targetPage,
@@ -132,23 +128,17 @@ fun InteractiveBookSpreadScreen(
                                 if (pagerState.currentPage > 0) {
                                     scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
                                     true
-                                } else {
-                                    false
-                                }
+                                } else false
                             }
                             Key.DirectionRight -> {
                                 if (pagerState.currentPage < pageCount - 1) {
                                     scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
                                     true
-                                } else {
-                                    false
-                                }
+                                } else false
                             }
                             else -> false
                         }
-                    } else {
-                        false
-                    }
+                    } else false
                 },
         ) {
             HorizontalPager(
@@ -163,9 +153,14 @@ fun InteractiveBookSpreadScreen(
                     illusFile?.let { decodeFileToImageBitmap(it) }
                 }
                 val isIllustratingThisPage = uiState.illustratingPageIndex == page.pageIndex
+                val showEmptyArtFrame = isLandscapeSpread &&
+                    illusBitmap == null &&
+                    !isIllustratingThisPage &&
+                    uiState.isAiConfigured &&
+                    book.clauses.isNotEmpty()
                 val depthMod = Modifier.pagerPageDepth(pagerState, pageIdx)
 
-                if (isLandscapeSpread && (illusBitmap != null || isIllustratingThisPage)) {
+                if (isLandscapeSpread && (illusBitmap != null || isIllustratingThisPage || showEmptyArtFrame)) {
                     TwoPageIllustratedSpread(
                         book = book,
                         page = page,
@@ -176,13 +171,19 @@ fun InteractiveBookSpreadScreen(
                         controller = controller,
                         bookFont = bookFont,
                         topClearance = topClearance,
-                        onTapPageBlank = { chromeVisible = !chromeVisible },
                         modifier = depthMod,
                     )
                 } else {
                     SingleHardcoverPageSheet(
                         book = book,
                         page = page,
+                        pageCount = pageCount,
+                        showPortraitPageDots = showPortraitPageDots,
+                        onSelectPage = { target ->
+                            scope.launch {
+                                pagerState.animateScrollToPage(target.coerceIn(0, pageCount - 1))
+                            }
+                        },
                         illustrationBitmap = illusBitmap,
                         isIllustrating = isIllustratingThisPage,
                         isLandscapeCentered = isLandscapeSpread,
@@ -191,7 +192,6 @@ fun InteractiveBookSpreadScreen(
                         controller = controller,
                         bookFont = bookFont,
                         topClearance = topClearance,
-                        onTapPageBlank = { chromeVisible = !chromeVisible },
                         modifier = depthMod,
                     )
                 }
@@ -227,55 +227,6 @@ fun InteractiveBookSpreadScreen(
                 )
             }
 
-            // Single-row floating reader chrome: tap-to-reveal on phone, never wraps onto 2 rows!
-            AnimatedVisibility(
-                visible = topBarVisible,
-                enter = fadeIn() + slideInVertically { -it / 2 },
-                exit = fadeOut() + slideOutVertically { -it / 2 },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = if (isLandscapeSpread) 24.dp else 12.dp, vertical = 10.dp),
-            ) {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    CircularChromeIconButton(
-                        onClick = { controller.returnToShelf() },
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .testTag("back_button")
-                            .semantics { contentDescription = "返回" },
-                    ) {
-                        IconChevronBack(color = InkPrimary, size = 18.dp)
-                    }
-
-                    if (!isNarrowPhone) {
-                        Text(
-                            text = "${pagerState.currentPage + 1} / $pageCount",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = InkSubtle,
-                            modifier = Modifier.align(Alignment.Center),
-                        )
-                    }
-
-                    ReaderActionPill(
-                        hasContent = book.clauses.isNotEmpty(),
-                        isFullBookPlaying = uiState.isFullBookPlaying,
-                        isAiConfigured = uiState.isAiConfigured,
-                        isIllustratingThisPage = uiState.illustratingPageIndex == pagerState.currentPage,
-                        isIllustratingAnyPage = uiState.illustratingPageIndex != null,
-                        isVoiceSparkSpeaking = uiState.isVoiceSparkSpeaking,
-                        onToggleReadAlong = { controller.toggleFullBookReadAlong() },
-                        onIllustratePage = { controller.illustrateCurrentPage() },
-                        onTriggerSpark = { controller.triggerVoiceSpark() },
-                        onOpenTimeMachine = { controller.openTimeMachine() },
-                        onOpenFullTextEditor = { controller.openFullTextEditor() },
-                        compact = isNarrowPhone,
-                        modifier = Modifier.align(Alignment.CenterEnd),
-                    )
-                }
-            }
-
             var dismissedSparkQuestion by remember(uiState.activeSparkQuestion) { mutableStateOf(false) }
             val sparkQuestion = uiState.activeSparkQuestion
             val showSparkPill = !dismissedSparkQuestion && (uiState.isVoiceSparkSpeaking || !sparkQuestion.isNullOrBlank())
@@ -300,11 +251,13 @@ fun InteractiveBookSpreadScreen(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                         ) {
-                            if (!sparkQuestion.isNullOrBlank()) dismissedSparkQuestion = true
+                            if (!sparkQuestion.isNullOrBlank()) {
+                                controller.env.speakStandardWord(sparkQuestion)
+                            }
                         },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -314,7 +267,23 @@ fun InteractiveBookSpreadScreen(
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = InkPrimary,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (!sparkQuestion.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .testTag("voice_spark_close")
+                                    .semantics { contentDescription = "关闭灵感" }
+                                    .springPressScale(pressedScale = 0.88f) {
+                                        dismissedSparkQuestion = true
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                IconCloseCross(color = InkSubtle, size = 13.dp)
+                            }
+                        }
                     }
                 }
             }
@@ -357,15 +326,22 @@ fun InteractiveBookSpreadScreen(
                     shadowElevation = 6.dp,
                     modifier = Modifier
                         .clip(CircleShape)
+                        .testTag("undo_erase_button")
                         .springPressScale { controller.undoEraseClause() },
                 ) {
-                    Text(
-                        text = "撤回擦除",
-                        color = BookPaper,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        IconRotateCcw(color = BookPaper, size = 14.dp)
+                        Text(
+                            text = "撤回擦除",
+                            color = BookPaper,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
 
@@ -387,6 +363,50 @@ fun InteractiveBookSpreadScreen(
                 uiState = uiState,
                 controller = controller,
                 bookFont = bookFont,
+            )
+        }
+
+        // Persistent single-row reader chrome stays reachable even while inspecting a word card
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(horizontal = if (isLandscapeSpread) 24.dp else 12.dp, vertical = 10.dp),
+        ) {
+            CircularChromeIconButton(
+                onClick = { controller.returnToShelf() },
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .testTag("back_button")
+                    .semantics { contentDescription = "返回" },
+            ) {
+                IconChevronBack(color = InkPrimary, size = 18.dp)
+            }
+
+            if (!isNarrowPhone) {
+                Text(
+                    text = "${pagerState.currentPage + 1} / $pageCount",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = InkSubtle,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+
+            ReaderActionPill(
+                hasContent = book.clauses.isNotEmpty(),
+                isFullBookPlaying = uiState.isFullBookPlaying,
+                isAiConfigured = uiState.isAiConfigured,
+                isIllustratingThisPage = uiState.illustratingPageIndex == pagerState.currentPage,
+                isIllustratingAnyPage = uiState.illustratingPageIndex != null,
+                isVoiceSparkSpeaking = uiState.isVoiceSparkSpeaking,
+                onToggleReadAlong = { controller.toggleFullBookReadAlong() },
+                onIllustratePage = { controller.illustrateCurrentPage() },
+                onTriggerSpark = { controller.triggerVoiceSpark() },
+                onOpenTimeMachine = { controller.openTimeMachine() },
+                onOpenFullTextEditor = { controller.openFullTextEditor() },
+                compact = isNarrowPhone,
+                modifier = Modifier.align(Alignment.CenterEnd),
             )
         }
 
