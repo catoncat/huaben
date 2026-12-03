@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import com.luna.storynote.BookStudioController
+import com.luna.storynote.model.BookPageLayout
 import com.luna.storynote.model.StudioUiState
 import com.luna.storynote.ui.StoryStudioRoot
 import org.jetbrains.skia.EncodedImageFormat
@@ -389,13 +390,20 @@ object HeadlessUiHarness {
         heightDp: Int,
         density: Float = 2f,
         fixedUiState: StudioUiState? = null,
-    ): StudioSceneSession = StudioSceneSession(
-        controller = controller,
-        widthDp = widthDp,
-        heightDp = heightDp,
-        densityValue = density,
-        fixedUiState = fixedUiState,
-    )
+    ): StudioSceneSession {
+        // 分页参数是进程级全局，阅读页渲染时会按窗口尺寸覆写；
+        // 每个会话先恢复默认值，避免上一个测试的渲染污染下一个测试的页码计算。
+        BookPageLayout.charsPerLine = 22
+        BookPageLayout.linesPerPage = 4
+        BookPageLayout.firstPageLinePenalty = 2
+        return StudioSceneSession(
+            controller = controller,
+            widthDp = widthDp,
+            heightDp = heightDp,
+            densityValue = density,
+            fixedUiState = fixedUiState,
+        )
+    }
 
     fun renderStudio(
         controller: BookStudioController,

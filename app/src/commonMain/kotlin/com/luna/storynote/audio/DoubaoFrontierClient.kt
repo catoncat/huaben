@@ -193,6 +193,15 @@ class DoubaoAuthRepository(
         return fresh
     }
 
+    /**
+     * 作废当前缓存的凭证，下次 [resolve] 会重新注册虚拟设备并取新的 app_key。
+     * 服务端在会话建立后立刻拒绝（如 code=50700000）时调用，避免一直用一个失效的 key 重连。
+     */
+    fun invalidate() = synchronized(lock) {
+        runCatching { if (cacheFile.isFile) cacheFile.delete() }
+        Unit
+    }
+
     private fun isValidDeviceId(value: String): Boolean =
         value.length in 4..32 && value.all { it in '0'..'9' }
 

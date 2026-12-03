@@ -156,12 +156,12 @@ fun SentenceAcousticDot(
 
     Box(
         modifier = modifier
-            .size(40.dp)
+            .size(18.dp)
             .clip(CircleShape)
             .springPressScale(pressedScale = 0.88f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(22.dp)) {
+        Canvas(Modifier.size(10.dp)) {
             val c = Offset(size.width / 2f, size.height / 2f)
             val r = size.minDimension / 2f
             when {

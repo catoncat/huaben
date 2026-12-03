@@ -28,6 +28,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +70,7 @@ internal fun TwoPageIllustratedSpread(
     bookFont: FontFamily,
     topClearance: Dp = 56.dp,
     onTapPageBlank: () -> Unit = {},
+    onFitMeasured: ((contentPx: Int, viewportPx: Int) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier.fillMaxSize().background(BookPaper)) {
@@ -127,7 +130,8 @@ internal fun TwoPageIllustratedSpread(
                     generousMargins = false,
                     isLastPage = isLastPage,
                     topClearance = topClearance,
-                    bottomMicClearance = 80.dp,
+                    bottomMicClearance = 28.dp,
+                    onFitMeasured = onFitMeasured,
                     onTapPageBlank = onTapPageBlank,
                     uiState = uiState,
                     controller = controller,
@@ -154,6 +158,7 @@ internal fun SingleHardcoverPageSheet(
     bookFont: FontFamily,
     topClearance: Dp = 56.dp,
     onTapPageBlank: () -> Unit = {},
+    onFitMeasured: ((contentPx: Int, viewportPx: Int) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val maxColumnWidth = if (isLandscapeCentered) 640.dp else 620.dp
@@ -173,7 +178,8 @@ internal fun SingleHardcoverPageSheet(
                 generousMargins = isLandscapeCentered && illustrationBitmap == null && !isIllustrating,
                 isLastPage = isLastPage,
                 topClearance = topClearance,
-                bottomMicClearance = if (isLandscapeCentered) 80.dp else 88.dp,
+                bottomMicClearance = if (isLandscapeCentered) 28.dp else 32.dp,
+                onFitMeasured = onFitMeasured,
                 onTapPageBlank = onTapPageBlank,
                 uiState = uiState,
                 controller = controller,
@@ -196,6 +202,7 @@ private fun BookPageInterior(
     isLastPage: Boolean,
     topClearance: Dp,
     bottomMicClearance: Dp,
+    onFitMeasured: ((contentPx: Int, viewportPx: Int) -> Unit)? = null,
     onTapPageBlank: () -> Unit,
     uiState: StudioUiState,
     controller: BookStudioController,
@@ -213,6 +220,14 @@ private fun BookPageInterior(
     val cursorAtBookEnd = isLastPage &&
         (uiState.cursorAfterClauseId == null || uiState.cursorAfterClauseId == lastClauseOnBook) &&
         book.clauses.isEmpty()
+
+    var contentHeightPx by remember(page.pageIndex, page.clauseIds.size) { mutableStateOf(0) }
+    var viewportHeightPx by remember(page.pageIndex) { mutableStateOf(0) }
+    LaunchedEffect(contentHeightPx, viewportHeightPx, page.pageIndex) {
+        if (contentHeightPx > 0 && viewportHeightPx > 0) {
+            onFitMeasured?.invoke(contentHeightPx, viewportHeightPx)
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -239,7 +254,8 @@ private fun BookPageInterior(
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(start = sidePad, end = sidePad, top = 6.dp, bottom = 10.dp),
+                    .onSizeChanged { viewportHeightPx = it.height }
+                    .padding(start = sidePad, end = sidePad, top = 4.dp, bottom = 4.dp),
             ) {
                 if (topIllustration != null) {
                     InteractiveIllustrationSlot(
@@ -273,9 +289,9 @@ private fun BookPageInterior(
                         onPlayTitle = { controller.playBookTitleVoice(book) },
                         onSpeakNewTitle = { controller.startSpeakBookTitle() },
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(6.dp))
                     HorizontalDivider(color = BookRuleLine, thickness = 1.dp)
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(8.dp))
                 }
 
                 if (page.paragraphs.isEmpty() && cursorAtBookEnd) {
@@ -287,7 +303,10 @@ private fun BookPageInterior(
                         }
                     }
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Column(
+                        modifier = Modifier.onSizeChanged { contentHeightPx = it.height },
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
                         for (para in page.paragraphs) {
                             InteractiveRubyParagraph(
                                 group = para,
@@ -312,7 +331,7 @@ private fun BookPageInterior(
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(2.dp))
 
             PageFooterIndicator(
                 pageIndex = page.pageIndex,

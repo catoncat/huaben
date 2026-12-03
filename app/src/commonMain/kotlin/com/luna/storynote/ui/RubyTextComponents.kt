@@ -188,18 +188,18 @@ fun InteractiveRubyParagraph(
                 else -> Modifier
             }
 
-            if (clauseIdx == 0) Spacer(Modifier.width(48.dp))
+            if (clauseIdx == 0) Spacer(Modifier.width(14.dp))
 
             Box(
                 modifier = Modifier
-                    .height(50.dp)
-                    .padding(start = if (clauseIdx == 0) 0.dp else 4.dp, end = 2.dp)
+                    .height(28.dp)
+                    .padding(start = if (clauseIdx == 0) 0.dp else 3.dp, end = 1.dp)
                     .testTag("clause_row_${clause.id}")
                     .semantics { text = AnnotatedString(clause.text) }
                     .then(motionMod),
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                Box(modifier = Modifier.padding(bottom = 4.dp)) {
+                Box(modifier = Modifier.padding(bottom = 2.dp)) {
                     SentenceAcousticDot(
                         isPlaying = isPlaying,
                         isSelected = isSelected,

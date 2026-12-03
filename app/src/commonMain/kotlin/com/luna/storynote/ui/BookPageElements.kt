@@ -311,10 +311,10 @@ internal fun BookTitleBlock(
                 .springPressScale(pressedScale = 0.97f, onClick = onPlayTitle)
                 .padding(horizontal = 4.dp, vertical = 2.dp),
         ) {
-            RubyBookTitle(title = title, bookFont = bookFont, centerAlign = true)
+            RubyBookTitle(title = title, bookFont = bookFont, centerAlign = true, hanziSize = 20.sp, pinyinSize = 10.sp)
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(3.dp))
 
         Row(
             modifier = Modifier
@@ -324,7 +324,7 @@ internal fun BookTitleBlock(
                 .testTag("title_mic_button")
                 .semantics { contentDescription = "修改书名" }
                 .springPressScale(pressedScale = 0.92f, onClick = onSpeakNewTitle)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+                .padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {

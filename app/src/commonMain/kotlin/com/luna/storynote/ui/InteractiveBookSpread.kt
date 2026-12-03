@@ -35,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -43,16 +44,24 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luna.storynote.BookStudioController
 import com.luna.storynote.decodeFileToImageBitmap
+import com.luna.storynote.literacy.RubyClusterer
 import com.luna.storynote.model.BookPage
+import com.luna.storynote.model.BookPageLayout
 import com.luna.storynote.model.StoryBook
 import com.luna.storynote.model.StudioUiState
 import com.luna.storynote.ui.icons.BraunTactileMicButton
@@ -73,8 +82,6 @@ fun InteractiveBookSpreadScreen(
     controller: BookStudioController,
     bookFont: FontFamily,
 ) {
-    val pages = remember(book.clauses, book.title) { book.paginate() }
-    val pageCount = pages.size.coerceAtLeast(1)
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
 
@@ -86,9 +93,74 @@ fun InteractiveBookSpreadScreen(
         val isLandscapeSpread = isLandscapeSpreadWidth(maxWidth, maxHeight)
         val isNarrowPhone = maxWidth < 560.dp
         val showDesktopPageChevrons = maxWidth >= 760.dp
+        // 用真实的 Ruby 排版单元量字宽/行高（含拼音行、最小字宽、行间距），再算每页行数。
+        val density = LocalDensity.current
+        var rowHeightPx by remember { mutableStateOf(0f) }
+        var charWidthPx by remember { mutableStateOf(0f) }
+        val rulerClusters = remember { RubyClusterer.annotateAndCluster("测试一下输入法吧") }
+        // 用 layout 以「无约束」方式离屏量一个 Ruby 单元的宽高，不影响布局
+        Box(
+            modifier = Modifier.layout { measurable, _ ->
+                val placeable = measurable.measure(Constraints())
+                if (placeable.width > 0 && placeable.height > 0) {
+                    charWidthPx = placeable.width / rulerClusters.size.toFloat()
+                    rowHeightPx = placeable.height.toFloat()
+                }
+                layout(0, 0) {}
+            },
+        ) {
+            Row {
+                RubyWordGroupsContent(
+                    wordGroups = listOf(rulerClusters),
+                    bookFont = bookFont,
+                    hanziSize = 25.sp,
+                    pinyinSize = 12.sp,
+                    hanziWeight = FontWeight.Normal,
+                    hanziColor = InkPrimary,
+                    pinyinColor = InkPinyin,
+                )
+            }
+        }
+        // 页内可视高度由渲染后实测（见 onFitMeasured），比任何常量估算都准
+        var viewportPx by remember { mutableStateOf(0) }
+        val metrics = remember(maxWidth, maxHeight, charWidthPx, rowHeightPx, viewportPx, density) {
+            // 正文列有最大宽度（640dp）并居中，按实际列宽算每行字数
+            val contentWidth = if (maxWidth > 640.dp) 640.dp else maxWidth
+            val sidePad = if (contentWidth < 460.dp) 20.dp else 32.dp
+            val usableWidthPx = with(density) { (contentWidth - sidePad * 2 - 8.dp).toPx() }
+            val charsPerLine = if (charWidthPx > 1f) {
+                (usableWidthPx / charWidthPx).toInt().coerceIn(6, 60)
+            } else 14
+            val linePx = (if (rowHeightPx > 1f) rowHeightPx else with(density) { 60.dp.toPx() }) +
+                with(density) { 8.dp.toPx() }
+            val linesPerPage = if (viewportPx > 0) {
+                // 实测可视高度 / 实测行高；再留一行余量，保证整行整段都能放下
+                ((viewportPx - with(density) { 8.dp.toPx() }) / linePx).toInt().coerceIn(2, 30)
+            } else {
+                ((with(density) { maxHeight.toPx() } - with(density) { 200.dp.toPx() }) / linePx)
+                    .toInt().coerceIn(3, 26)
+            }
+            charsPerLine to linesPerPage
+        }
+        // 实测自适应：渲染后若内容比可视区高就减少每页行数，明显偏空就增加，直到刚好铺满
+        var lineBias by remember(book.id) { mutableStateOf(0) }
+        val fitCallback: (Int, Int) -> Unit = { contentPx, measuredViewport ->
+            if (measuredViewport > 0 && kotlin.math.abs(measuredViewport - viewportPx) > 2) {
+                viewportPx = measuredViewport
+            }
+            // 兜底：真的还有溢出就再减一行，宁可留白也不裁切
+            if (contentPx - measuredViewport > 4 && lineBias > -6) lineBias -= 1
+        }
+        val effectiveLines = (metrics.second + lineBias).coerceIn(3, 26)
+        val pages = remember(book.clauses, book.title, metrics, effectiveLines) {
+            BookPageLayout.charsPerLine = metrics.first
+            BookPageLayout.linesPerPage = effectiveLines
+            book.paginate()
+        }
+        val pageCount = pages.size.coerceAtLeast(1)
         val showPortraitPageDots = pageCount > 1 && !showDesktopPageChevrons
         // Top reader chrome stays visible across phones and tablets with dedicated top clearance so artwork is never covered
-        val topClearance = if (isNarrowPhone) 58.dp else 56.dp
+        val topClearance = if (isNarrowPhone) 44.dp else 40.dp
         val targetPage = uiState.currentPageIndex.coerceIn(0, pageCount - 1)
         val pagerState = rememberPagerState(
             initialPage = targetPage,
@@ -171,6 +243,7 @@ fun InteractiveBookSpreadScreen(
                         controller = controller,
                         bookFont = bookFont,
                         topClearance = topClearance,
+                        onFitMeasured = fitCallback,
                         modifier = depthMod,
                     )
                 } else {
@@ -192,6 +265,7 @@ fun InteractiveBookSpreadScreen(
                         controller = controller,
                         bookFont = bookFont,
                         topClearance = topClearance,
+                        onFitMeasured = fitCallback,
                         modifier = depthMod,
                     )
                 }
@@ -350,8 +424,8 @@ fun InteractiveBookSpreadScreen(
                 voiceEnergy = uiState.voiceEnergy,
                 onClick = { controller.togglePrimaryMicButton() },
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 16.dp)
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 28.dp, bottom = 20.dp)
                     .testTag("mic_button")
                     .semantics { contentDescription = "录音" },
             )

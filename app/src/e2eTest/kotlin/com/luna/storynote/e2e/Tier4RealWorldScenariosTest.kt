@@ -181,7 +181,7 @@ class Tier4RealWorldScenariosTest {
             assertTrue(wb.hasText("恐龙") && !wb.hasTag("word_box_theater_button"))
             val cards = ContractProbe.readProperty(uiState(c), "collectedWords") as List<*>
             ContractProbe.invoke(c, c::class.java, "playCollectedWordExample", cards.first()!!)
-            assertTrue(env.spokenWords.contains("恐龙"))
+            assertTrue("应朗读收集到的词（整词收集，可能是「小恐龙」）", env.spokenWords.any { it.contains("恐龙") })
             awaitUntil { env.createdPlayers.any { it.playedCalls.isNotEmpty() } }
             assertEquals("Word Box must never call AI", 0, srv.capturedRequests.size)
         }

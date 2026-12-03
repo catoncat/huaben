@@ -70,6 +70,14 @@ class UtteranceStreamRecorder(
     @Volatile
     private var hasProducedAnyText: Boolean = false
 
+    private var consecutiveConnectFailures: Int = 0
+    private var lastAuthInvalidateMs: Long = 0L
+
+    private companion object {
+        /** 凭证作废的最小间隔，避免服务端持续报错时反复注册虚拟设备。 */
+        private const val AUTH_INVALIDATE_COOLDOWN_MS = 5L * 60L * 1000L
+    }
+
     private val worker = Thread({ runWorker() }, "utterance-stream-recorder").apply {
         isDaemon = true
         start()
@@ -198,6 +206,7 @@ class UtteranceStreamRecorder(
         var activeSocket: LiveWsSession? = null
         var sessionAudioSec = 0.0
         var silenceRunSec = 0.0
+        var sentFrames = 0L
 
         try {
             while (true) {
@@ -224,7 +233,18 @@ class UtteranceStreamRecorder(
 
                 if (activeSocket == null || activeSocket.isClosed) {
                     val closedReason = activeSocket?.lastFailureReason
+                    val closedCode = activeSocket?.lastStatusCode
+                    val closedFrames = activeSocket?.framesSent ?: 0L
                     activeSocket?.close()
+                    // 会话刚建立就被服务端拒绝（几乎没发过音频），基本是缓存的 app_key 失效：
+                    // 作废凭证并重新注册，否则会一直拿同一个坏 key 疯狂重连。
+                    if (closedCode != null && closedFrames < 25L &&
+                        System.currentTimeMillis() - lastAuthInvalidateMs > AUTH_INVALIDATE_COOLDOWN_MS
+                    ) {
+                        println("StoryNoteAsr: 会话被拒绝 code=$closedCode，作废凭证重注册")
+                        lastAuthInvalidateMs = System.currentTimeMillis()
+                        authRepo.invalidate()
+                    }
                     activeSocket = openLiveWsSession(previousFailure = closedReason)
                     if (activeSocket == null) {
                         synchronized(lock) {
@@ -236,10 +256,19 @@ class UtteranceStreamRecorder(
                             }
                             currentUtterancePcm.write(frame)
                         }
-                        if (!cancelled && !stopping) Thread.sleep(350L)
+                        consecutiveConnectFailures++
+                        if (!cancelled && !stopping) {
+                            val backoff = (350L shl (consecutiveConnectFailures - 1).coerceAtMost(4)).coerceAtMost(5000L)
+                            Thread.sleep(backoff)
+                        }
+                        if (consecutiveConnectFailures >= 6 && !cancelled && !stopping) {
+                            emitThrottledError("asr_down", closedReason ?: "语音服务暂时不可用，请稍后重试")
+                        }
                         continue
                     }
+                    consecutiveConnectFailures = 0
                     resetErrorKey("asr_connect")
+                    resetErrorKey("asr_down")
                     sessionAudioSec = 0.0
                     silenceRunSec = 0.0
                 }
@@ -255,6 +284,10 @@ class UtteranceStreamRecorder(
                 }
 
                 val sentOk = activeSocket.sendPcmFrame(frame)
+                sentFrames++
+                if (sentFrames % 50L == 0L) {
+                    println("StoryNoteAsr: 已发送 ${sentFrames} 帧, rms=$latestRms")
+                }
                 if (!sentOk) {
                     val failReason = activeSocket.lastFailureReason
                     activeSocket.close()
@@ -312,16 +345,22 @@ class UtteranceStreamRecorder(
             if (cancelled || stopping) return null
             try {
                 val creds = authRepo.resolve(forceRefresh = attempt > 0)
+                println("StoryNoteAsr: 尝试连接 attempt=$attempt host=${creds.wsUrl.substringAfter("://").substringBefore('/')}")
                 val s = LiveWsSession(creds, httpClient) { draft ->
                     latestDraftSnapshot = draft
                     if (draft.isNotBlank()) hasProducedAnyText = true
                     onLiveDraft(draft, latestRms)
                 }
-                if (s.connect(connectTimeoutMs)) return s
+                if (s.connect(connectTimeoutMs)) {
+                    println("StoryNoteAsr: 连接成功")
+                    return s
+                }
                 lastReason = s.lastFailureReason ?: lastReason ?: "语音识别服务连接失败"
+                println("StoryNoteAsr: 连接失败 reason=$lastReason")
                 s.close()
             } catch (e: Exception) {
                 lastReason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                println("StoryNoteAsr: 连接异常 ${e.javaClass.simpleName}: ${e.message}")
             }
         }
         if (!cancelled && !stopping) {
@@ -345,6 +384,14 @@ class UtteranceStreamRecorder(
 
         @Volatile
         var lastFailureReason: String? = null
+            private set
+
+        @Volatile
+        var lastStatusCode: Long? = null
+            private set
+
+        @Volatile
+        var framesSent: Long = 0L
             private set
 
         private val committedQueue = ArrayDeque<String>()
@@ -385,7 +432,9 @@ class UtteranceStreamRecorder(
                                 val detail = parsed.payloadJson?.let { p ->
                                     p.optString("message", "").ifBlank { p.optString("err_msg", "") }
                                 }.orEmpty()
+                                println("StoryNoteAsr: 服务端返回异常 code=${parsed.statusCode} detail=$detail")
                                 val suffix = if (detail.isNotBlank()) ":$detail" else ""
+                                lastStatusCode = parsed.statusCode
                                 lastFailureReason = "语音识别服务异常 (code=${parsed.statusCode}$suffix)"
                                 isClosed = true
                                 sLock.notifyAll()
@@ -475,7 +524,9 @@ class UtteranceStreamRecorder(
             val s = ws ?: return false
             if (isClosed) return false
             val meta = "{\"timestamp_ms\":${System.currentTimeMillis()}}"
-            return s.send(FrontierProtocol.buildPacket("", "TaskRequest", meta, frame, sessionId).toByteString())
+            val ok = s.send(FrontierProtocol.buildPacket("", "TaskRequest", meta, frame, sessionId).toByteString())
+            if (ok) framesSent++
+            return ok
         }
 
         fun pollCommittedUtterance(): String? = synchronized(sLock) {

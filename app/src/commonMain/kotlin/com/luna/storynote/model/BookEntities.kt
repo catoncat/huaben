@@ -54,6 +54,25 @@ data class StoryParagraphGroup(
         get() = clauses
 }
 
+/**
+ * 单页排版参数：一行放几个字、一页放几行。默认值是手机竖屏的保守估计，
+ * 阅读界面会按真实字体度量覆写，让平板/横向窗口把版面用满。
+ *
+ * 分页按「行」计算：每段占 ceil(字数 / 每行字数) 行，装不下就换页，
+ * 所以页面不会溢出成滚动，也不会像固定字数那样浪费空间。
+ */
+object BookPageLayout {
+    @Volatile
+    var charsPerLine: Int = 22
+
+    @Volatile
+    var linesPerPage: Int = 4
+
+    /** 首页要给标题、书名拼音留位置，按少放几行处理。 */
+    @Volatile
+    var firstPageLinePenalty: Int = 2
+}
+
 data class BookPage(
     val pageIndex: Int, // 0-based
     val paragraphs: List<StoryParagraphGroup>,
@@ -167,6 +186,9 @@ data class StoryBook(
     /**
      * Deterministically groups `clauses` into breathable Grade-1 short paragraphs,
      * then paginates them into real book pages.
+     *
+     * 每页容量来自 [BookPageLayout]：默认值是手机竖屏的保守估计，
+     * 阅读界面会按当次实际可用的宽高覆写，让平板/桌面窗口把版面用满。
      */
     fun paginate(): List<BookPage> {
         if (clauses.isEmpty()) {
@@ -205,27 +227,63 @@ data class StoryBook(
 
         val pages = mutableListOf<BookPage>()
         val curPageParas = mutableListOf<StoryParagraphGroup>()
-        var curPageChars = 0
+        var curPageLines = 0
+        val charsPerLine = BookPageLayout.charsPerLine.coerceAtLeast(4)
 
-        for (para in paragraphs) {
-            val paraChars = para.clauses.sumOf { it.text.length }
-            val isFirstPage = pages.isEmpty()
-            val maxChars = if (isFirstPage) 38 else 54
-            val maxParas = 2
+        fun lineLimit(isFirstPage: Boolean): Int =
+            (BookPageLayout.linesPerPage - if (isFirstPage) BookPageLayout.firstPageLinePenalty else 0)
+                .coerceAtLeast(1)
 
-            if (curPageParas.isNotEmpty() && (curPageChars + paraChars > maxChars || curPageParas.size >= maxParas)) {
-                pages.add(BookPage(pageIndex = pages.size, paragraphs = curPageParas.toList()))
-                curPageParas.clear()
-                curPageChars = 0
-            }
-            curPageParas.add(para)
-            curPageChars += paraChars
-        }
-        if (curPageParas.isNotEmpty()) {
+        fun flushPage() {
+            if (curPageParas.isEmpty()) return
             pages.add(BookPage(pageIndex = pages.size, paragraphs = curPageParas.toList()))
+            curPageParas.clear()
+            curPageLines = 0
         }
+
+        // 段落可以跨页切断：一页还剩几行，就尽量从当前段里取几句填进去，
+        // 剩下的另起一页。这样纸面不会被「整段换页」浪费掉半页。
+        for (para in paragraphs) {
+            var remaining = para.clauses
+            while (remaining.isNotEmpty()) {
+                val limit = lineLimit(pages.isEmpty())
+                val available = limit - curPageLines
+                if (available <= 0) {
+                    flushPage()
+                    continue
+                }
+                var take = 0
+                var takenChars = 0
+                var takenLines = 0
+                for (clause in remaining) {
+                    val candidateChars = takenChars + clause.text.length
+                    val candidateLines = ceilDiv(candidateChars, charsPerLine)
+                    if (candidateLines > available) break
+                    takenChars = candidateChars
+                    takenLines = candidateLines
+                    take += 1
+                }
+                if (take == 0) {
+                    // 这句比整页还长（或当前页已满）：先翻页，实在放不下就独占一页
+                    if (curPageParas.isNotEmpty()) {
+                        flushPage()
+                        continue
+                    }
+                    take = 1
+                    takenLines = ceilDiv(remaining.first().text.length, charsPerLine)
+                }
+                curPageParas.add(StoryParagraphGroup(remaining.take(take)))
+                curPageLines += takenLines
+                remaining = remaining.drop(take)
+                if (remaining.isNotEmpty()) flushPage()
+            }
+        }
+        flushPage()
+        if (pages.isEmpty()) pages.add(BookPage(pageIndex = 0, paragraphs = emptyList()))
         return pages
     }
+
+    private fun ceilDiv(a: Int, b: Int): Int = (a + b - 1) / b
 
     fun pageIndexOfClause(clauseId: String?): Int {
         if (clauseId == null) return (paginate().size - 1).coerceAtLeast(0)
