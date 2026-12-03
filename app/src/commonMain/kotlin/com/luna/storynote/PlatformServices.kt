@@ -40,6 +40,18 @@ interface PlatformEnvironment {
     fun createAudioPlayer(): PlatformAudioPlayer
     fun speakStandardWord(word: String)
     fun stopSpeaking()
+
+    /**
+     * Speaks [word] and invokes [onCompleted] exactly once when the utterance finishes
+     * (or fails/stops) on platforms that can observe TTS progress.
+     *
+     * Returns false when this platform cannot report completion; callers must then fall
+     * back to an estimated duration instead of waiting forever.
+     */
+    fun speakStandardWordAndAwait(word: String, onCompleted: () -> Unit): Boolean {
+        speakStandardWord(word)
+        return false
+    }
     fun loadDefaultAiConfig(): AiGatewayConfig
     fun loadDefaultGithubToken(): String = ""
     fun openStrokeAssetStream(): InputStream?

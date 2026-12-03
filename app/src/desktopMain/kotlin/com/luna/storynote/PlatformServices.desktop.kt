@@ -63,7 +63,9 @@ class DesktopPlatformEnvironment(
     override val privateConfigDir: File = File(System.getProperty("user.home"), ".config/story-note").apply { mkdirs() },
     private val piAgentDir: File = File(System.getProperty("user.home"), ".pi/agent"),
 ) : PlatformEnvironment {
+    private val sayLock = Any()
     private var activeSayProcess: Process? = null
+    private var activeSayToken: Any? = null
     private val sayVoice: String? by lazy { resolveMandarinSayVoice() }
 
     override fun createPcmMic(): PlatformPcmMic = DesktopPcmMic()
@@ -71,9 +73,16 @@ class DesktopPlatformEnvironment(
     override fun createAudioPlayer(): PlatformAudioPlayer = DesktopWavPlayer()
 
     override fun speakStandardWord(word: String) {
-        if (word.isBlank()) return
-        try {
-            activeSayProcess?.destroy()
+        speakStandardWordAndAwait(word) {}
+    }
+
+    override fun speakStandardWordAndAwait(word: String, onCompleted: () -> Unit): Boolean {
+        if (word.isBlank()) {
+            onCompleted()
+            return true
+        }
+        val token = Any()
+        val process = try {
             val cmd = buildList {
                 add("/usr/bin/say")
                 sayVoice?.let {
@@ -84,17 +93,52 @@ class DesktopPlatformEnvironment(
                 add("165")
                 add(word)
             }
-            activeSayProcess = ProcessBuilder(cmd).start()
+            synchronized(sayLock) {
+                activeSayProcess?.destroy()
+                activeSayToken = null
+                ProcessBuilder(cmd).start().also {
+                    activeSayProcess = it
+                    activeSayToken = token
+                    // /usr/bin/say exits when it has finished speaking, so process exit is the
+                    // real TTS completion signal.
+                    Thread(
+                        {
+                            try {
+                                it.waitFor()
+                            } catch (_: InterruptedException) {
+                            }
+                            val shouldNotify = synchronized(sayLock) {
+                                if (activeSayToken === token) {
+                                    activeSayProcess = null
+                                    activeSayToken = null
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            if (shouldNotify) onCompleted()
+                        },
+                        "desktop-say-completion",
+                    ).apply { isDaemon = true }.start()
+                }
+            }
         } catch (_: Exception) {
+            return false
         }
+        return process != null
     }
 
     override fun stopSpeaking() {
+        val process = synchronized(sayLock) {
+            activeSayToken = null
+            val current = activeSayProcess
+            activeSayProcess = null
+            current
+        }
         try {
-            activeSayProcess?.destroyForcibly()
+            process?.destroyForcibly()
         } catch (_: Exception) {
         }
-        activeSayProcess = null
     }
 
     override fun loadDefaultAiConfig(): AiGatewayConfig {

@@ -5,7 +5,9 @@ import com.luna.storynote.PlatformEnvironment
 import com.luna.storynote.model.Clause
 import com.luna.storynote.model.CollectedWordCard
 import com.luna.storynote.model.StoryBook
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -23,6 +25,9 @@ class AudioPlaybackCoordinator(
     @Volatile
     private var audioPlayer: PlatformAudioPlayer? = null
     private val playbackGeneration = AtomicLong(0L)
+
+    @Volatile
+    private var readAlongJob: Job? = null
 
     fun playBookTitleVoice(book: StoryBook) {
         val titleWav = book.titleAudioFile()
@@ -80,51 +85,90 @@ class AudioPlaybackCoordinator(
             stop()
             return
         }
-        val clause = book.clauses[index]
-        val targetPage = book.pageIndexOfClause(clause.id)
 
         stop()
         val gen = playbackGeneration.get()
-        onStateChanged(clause.id, true, targetPage)
+        val firstClause = book.clauses[index]
+        onStateChanged(firstClause.id, true, book.pageIndexOfClause(firstClause.id))
 
-        val resolved = book.resolveAudio(clause)
-        val hasUsableAudio = if (resolved != null) {
-            val (wav, span) = resolved
-            val invalidSpan = span.endMs in 1L..(span.startMs + 5L)
-            wav.isFile && wav.canRead() && wav.length() > 44L && !invalidSpan &&
-                !WavAudioFiles.isRangeNearSilent(wav, span.startMs, span.endMs)
-        } else {
-            false
-        }
-
-        if (hasUsableAudio && resolved != null) {
-            val (wav, span) = resolved
-            val started = startRangePlayback(wav, span.startMs, span.endMs) {
-                scope.launch {
-                    if (playbackGeneration.get() == gen && isStillFullBookPlaying()) {
-                        delay(200L)
-                        if (playbackGeneration.get() == gen && isStillFullBookPlaying()) {
-                            playBookFromClauseIndex(bookId, index + 1)
-                        }
-                    }
+        readAlongJob = scope.launch {
+            var currentIndex = index
+            while (currentIndex < book.clauses.size &&
+                playbackGeneration.get() == gen &&
+                isStillFullBookPlaying()
+            ) {
+                val clause = book.clauses[currentIndex]
+                // The first clause's playing state was announced synchronously above.
+                if (currentIndex != index) {
+                    onStateChanged(clause.id, true, book.pageIndexOfClause(clause.id))
                 }
+                val completed = playClauseAndAwaitCompletion(book, clause, gen)
+                if (!completed || playbackGeneration.get() != gen) return@launch
+                currentIndex += 1
+                if (currentIndex < book.clauses.size) delay(CLAUSE_GAP_MS)
             }
-            if (!started) {
-                speakClauseThenContinue(bookId, index, clause, gen)
-            }
-        } else {
-            speakClauseThenContinue(bookId, index, clause, gen)
+            finishReadAlong(gen)
         }
     }
 
-    private fun speakClauseThenContinue(bookId: String, index: Int, clause: Clause, gen: Long) {
-        env.speakStandardWord(clause.text)
-        scope.launch {
-            delay((clause.text.length * 290L).coerceIn(1300L, 5200L))
-            if (playbackGeneration.get() == gen && isStillFullBookPlaying()) {
-                playBookFromClauseIndex(bookId, index + 1)
+    /**
+     * Plays one clause and suspends until that clause has really finished: either the audio
+     * player reports completion, or the platform TTS reports that the utterance finished.
+     * Returns false when playback was superseded/stopped while waiting.
+     */
+    private suspend fun playClauseAndAwaitCompletion(book: StoryBook, clause: Clause, gen: Long): Boolean {
+        val resolved = book.resolveAudio(clause)
+        if (resolved != null) {
+            val (wav, span) = resolved
+            val invalidSpan = span.endMs in 1L..(span.startMs + 5L)
+            val hasUsableAudio = wav.isFile && wav.canRead() && wav.length() > 44L && !invalidSpan &&
+                !WavAudioFiles.isRangeNearSilent(wav, span.startMs, span.endMs)
+            if (hasUsableAudio) {
+                val completed = CompletableDeferred<Unit>()
+                val started = startRangePlayback(
+                    wav = wav,
+                    startMs = span.startMs,
+                    endMs = span.endMs,
+                    resetOnFailure = false,
+                ) {
+                    completed.complete(Unit)
+                }
+                if (started) {
+                    completed.await()
+                    return playbackGeneration.get() == gen
+                }
             }
         }
+        return speakClauseAndAwaitCompletion(clause, gen)
+    }
+
+    private suspend fun speakClauseAndAwaitCompletion(clause: Clause, gen: Long): Boolean {
+        val completed = CompletableDeferred<Unit>()
+        val reportsCompletion = env.speakStandardWordAndAwait(clause.text) {
+            completed.complete(Unit)
+        }
+        if (reportsCompletion) {
+            // Wait for the real TTS completion callback instead of guessing from text length.
+            completed.await()
+        } else {
+            // Platform cannot observe TTS progress (e.g. lightweight fakes); use a conservative
+            // estimate so the next sentence is not started while this one is still speaking.
+            delay(estimatedSpeechDurationMs(clause.text))
+        }
+        return playbackGeneration.get() == gen
+    }
+
+    private fun estimatedSpeechDurationMs(text: String): Long =
+        (text.length * 290L).coerceIn(1300L, 5200L)
+
+    private fun finishReadAlong(gen: Long) {
+        if (playbackGeneration.get() != gen) return
+        readAlongJob = null
+        playbackGeneration.incrementAndGet()
+        audioPlayer?.stop()
+        audioPlayer = null
+        env.stopSpeaking()
+        onStateChanged(null, false, null)
     }
 
     fun playCollectedWordExample(card: CollectedWordCard) {
@@ -161,6 +205,8 @@ class AudioPlaybackCoordinator(
     }
 
     fun stop() {
+        readAlongJob?.cancel()
+        readAlongJob = null
         playbackGeneration.incrementAndGet()
         audioPlayer?.stop()
         audioPlayer = null
@@ -172,30 +218,47 @@ class AudioPlaybackCoordinator(
         wav: File,
         startMs: Long,
         endMs: Long,
+        resetOnFailure: Boolean = true,
         onCompleted: () -> Unit,
     ): Boolean {
         if (!wav.isFile || !wav.canRead() || wav.length() <= 44L) {
-            stop()
+            if (resetOnFailure) stop()
             return false
         }
         val completed = AtomicBoolean(false)
+        var player: PlatformAudioPlayer? = null
         return try {
-            val player = env.createAudioPlayer()
-            audioPlayer = player
-            player.playRange(wav, startMs, endMs) {
+            val created = env.createAudioPlayer()
+            player = created
+            audioPlayer = created
+            created.playRange(wav, startMs, endMs) {
                 if (completed.compareAndSet(false, true)) {
                     onCompleted()
                 }
             }
-            if (!player.isPlaying && !completed.get()) {
-                stop()
+            if (!created.isPlaying && !completed.get()) {
+                if (resetOnFailure) {
+                    stop()
+                } else {
+                    created.stop()
+                    if (audioPlayer === created) audioPlayer = null
+                }
                 false
             } else {
                 true
             }
         } catch (_: Throwable) {
-            stop()
+            if (resetOnFailure) {
+                stop()
+            } else {
+                player?.stop()
+                if (audioPlayer === player) audioPlayer = null
+            }
             false
         }
+    }
+
+    private companion object {
+        const val CLAUSE_GAP_MS = 180L
     }
 }

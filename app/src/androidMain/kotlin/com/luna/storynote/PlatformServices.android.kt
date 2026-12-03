@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.ImageBitmap
@@ -53,6 +54,11 @@ class AndroidPlatformEnvironment(
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var pendingUtterance: String? = null
+    private var pendingUtteranceId: String? = null
+    private var pendingCompletion: (() -> Unit)? = null
+    private var activeUtteranceId: String? = null
+    private var activeCompletion: (() -> Unit)? = null
+    private var nextUtteranceSeq = 0L
 
     init {
         tts = TextToSpeech(appContext) { status ->
@@ -62,17 +68,51 @@ class AndroidPlatformEnvironment(
                     tts?.setLanguage(Locale.CHINESE)
                 }
                 tts?.setSpeechRate(0.86f)
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = Unit
+
+                    override fun onDone(utteranceId: String?) = finishTtsUtterance(utteranceId)
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) = finishTtsUtterance(utteranceId)
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) =
+                        finishTtsUtterance(utteranceId)
+                })
                 val queued = synchronized(ttsLock) {
                     ttsReady = true
-                    val q = pendingUtterance
+                    val q = Triple(pendingUtterance, pendingUtteranceId, pendingCompletion)
                     pendingUtterance = null
+                    pendingUtteranceId = null
+                    pendingCompletion = null
                     q
                 }
-                if (!queued.isNullOrBlank()) {
-                    tts?.speak(queued, TextToSpeech.QUEUE_FLUSH, null, "word_tts")
+                val (word, utteranceId, completion) = queued
+                if (!word.isNullOrBlank() && utteranceId != null) {
+                    // Keep active-utterance bookkeeping atomic with the ready flag so a
+                    // concurrent speak() cannot be overwritten by this queued utterance.
+                    synchronized(ttsLock) {
+                        if (ttsReady) {
+                            activeUtteranceId = utteranceId
+                            activeCompletion = completion
+                            tts?.speak(word, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private fun finishTtsUtterance(utteranceId: String?) {
+        var completion: (() -> Unit)? = null
+        synchronized(ttsLock) {
+            if (utteranceId != null && utteranceId == activeUtteranceId) {
+                activeUtteranceId = null
+                completion = activeCompletion
+                activeCompletion = null
+            }
+        }
+        completion?.invoke()
     }
 
     override fun createPcmMic(): PlatformPcmMic = AndroidPcmMic(appContext)
@@ -80,12 +120,39 @@ class AndroidPlatformEnvironment(
     override fun createAudioPlayer(): PlatformAudioPlayer = AndroidClipPlayer(appContext.cacheDir)
 
     override fun speakStandardWord(word: String) {
-        if (word.isBlank()) return
-        synchronized(ttsLock) {
-            if (ttsReady) {
-                tts?.speak(word, TextToSpeech.QUEUE_FLUSH, null, "word_tts")
-            } else {
+        speakStandardWordAndAwait(word) {}
+    }
+
+    override fun speakStandardWordAndAwait(word: String, onCompleted: () -> Unit): Boolean {
+        if (word.isBlank()) {
+            onCompleted()
+            return true
+        }
+        val utteranceId = "word_tts_${nextUtteranceSeq++}"
+        return synchronized(ttsLock) {
+            if (!ttsReady) {
                 pendingUtterance = word
+                pendingUtteranceId = utteranceId
+                pendingCompletion = onCompleted
+                true
+            } else {
+                val engine = tts
+                if (engine == null) {
+                    false
+                } else {
+                    // Flush drops the previous utterance; its stale progress callback is ignored
+                    // because activeUtteranceId no longer matches.
+                    activeUtteranceId = utteranceId
+                    activeCompletion = onCompleted
+                    val result = engine.speak(word, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                    if (result == TextToSpeech.ERROR) {
+                        activeUtteranceId = null
+                        activeCompletion = null
+                        false
+                    } else {
+                        true
+                    }
+                }
             }
         }
     }
@@ -93,6 +160,10 @@ class AndroidPlatformEnvironment(
     override fun stopSpeaking() {
         synchronized(ttsLock) {
             pendingUtterance = null
+            pendingUtteranceId = null
+            pendingCompletion = null
+            activeUtteranceId = null
+            activeCompletion = null
             tts?.stop()
         }
     }
