@@ -10,9 +10,11 @@ import com.luna.storynote.ai.AiConnectionTestResult
 import com.luna.storynote.ai.AiGatewayClient
 import com.luna.storynote.ai.AiSettingsCoordinator
 import com.luna.storynote.ai.BookAiCoordinator
+import com.luna.storynote.ai.FullBookAiEditResult
 import com.luna.storynote.audio.AudioPlaybackCoordinator
 import com.luna.storynote.audio.DoubaoAuthRepository
 import com.luna.storynote.audio.MicRecordingCoordinator
+import com.luna.storynote.literacy.EnglishWordDictionary
 import com.luna.storynote.literacy.HanziStrokeRepository
 import com.luna.storynote.literacy.JiebaWordSegmenter
 import com.luna.storynote.literacy.LiteracyEngine
@@ -21,6 +23,7 @@ import com.luna.storynote.model.ActiveWordInspection
 import com.luna.storynote.model.AiGatewayConfig
 import com.luna.storynote.model.Clause
 import com.luna.storynote.model.CollectedWordCard
+import com.luna.storynote.model.IllustrationStyle
 import com.luna.storynote.model.MicIntent
 import com.luna.storynote.model.StoryBook
 import com.luna.storynote.model.StudioDestination
@@ -78,6 +81,7 @@ class BookStudioController(
         repo = repo, toolBus = toolBus, scope = scope, uiState = _uiState, refreshBookState = ::refreshBookState,
         onSpeechLanded = { bId, cIds -> aiCoordinator.scheduleSilentCopyEdit(bId, cIds) },
         onVoiceRevision = { bId, cId, instr -> aiCoordinator.submitVoiceRevision(bId, cId, instr) },
+        onWholeBookVoiceEdit = { bId, instr -> aiCoordinator.applyWholeBookAiEditInPlace(bId, instr) },
     )
 
     private val audioCoordinator = AudioPlaybackCoordinator(
@@ -170,7 +174,8 @@ class BookStudioController(
         destination = dest, activeBookId = bookId, currentPageIndex = 0, cursorAfterClauseId = cursorId,
         selectedClauseId = null, inspectedWord = null, isTimeMachineOpen = false, timeMachineTargetClauseId = null,
         isFullTextEditorOpen = false,
-        illustratingPageIndex = null, isVoiceRevising = false, isVoiceSparkSpeaking = false, activeSparkQuestion = null,
+        illustratingPageIndex = null, isVoiceRevising = false, isWholeBookAiEditing = false, aiEditUndoBanner = null,
+        isVoiceSparkSpeaking = false, activeSparkQuestion = null,
     )
 
     fun openBook(bookId: String) {
@@ -295,6 +300,24 @@ class BookStudioController(
         startMicWithIntent(MicIntent.VoiceRevision(clauseId))
     }
 
+    fun startWholeBookVoiceEdit() {
+        if (!isAiConfigured) return
+        _uiState.update { it.copy(selectedClauseId = null, inspectedWord = null) }
+        startMicWithIntent(MicIntent.WholeBookAiEdit)
+    }
+
+    fun applyWholeBookAiInPlace(instruction: String? = null) {
+        val bookId = _uiState.value.activeBookId ?: return
+        stopAllAudioAndMic()
+        aiCoordinator.applyWholeBookAiEditInPlace(bookId, instruction)
+    }
+
+    fun undoLastWholeBookAiEdit() {
+        val banner = _uiState.value.aiEditUndoBanner ?: return
+        _uiState.update { it.copy(aiEditUndoBanner = null) }
+        restoreSnapshot(banner.snapshotId)
+    }
+
     fun submitVoiceRevision(clauseId: String, instruction: String) {
         val bookId = _uiState.value.activeBookId ?: return
         aiCoordinator.submitVoiceRevision(bookId, clauseId, instruction)
@@ -302,8 +325,21 @@ class BookStudioController(
 
     fun illustrateCurrentPage() = aiCoordinator.illustrateCurrentPage()
 
-    fun triggerVoiceSpark() = aiCoordinator.triggerVoiceSpark()
+    fun selectBookArtStyle(style: IllustrationStyle) {
+        val bookId = _uiState.value.activeBookId ?: return
+        scope.launch(Dispatchers.IO) { repo.updateBookTitleAndCover(bookId, artStyleId = style.id); refreshBookState(bookId) }
+    }
 
+    fun illustratePageWithStyle(pageIndex: Int, style: IllustrationStyle) {
+        val bookId = _uiState.value.activeBookId ?: return
+        setCurrentPage(pageIndex)
+        scope.launch(Dispatchers.IO) { repo.updateBookTitleAndCover(bookId, artStyleId = style.id); refreshBookState(bookId) }
+        aiCoordinator.illustrateCurrentPage(pageIndexOverride = pageIndex, styleOverride = style)
+    }
+
+    suspend fun aiPolishFullBook(currentTitle: String, currentBody: String): FullBookAiEditResult = aiCoordinator.polishFullBook(currentTitle, currentBody)
+    suspend fun aiEditFullBook(currentTitle: String, currentBody: String, instruction: String): FullBookAiEditResult = aiCoordinator.editFullBookWithInstruction(currentTitle, currentBody, instruction)
+    fun triggerVoiceSpark() = aiCoordinator.triggerVoiceSpark()
     fun startSpeakBookTitle() = startMicWithIntent(MicIntent.SpeakBookTitle)
 
     private fun startMicWithIntent(intent: MicIntent) {
@@ -377,46 +413,22 @@ class BookStudioController(
     fun openFullTextEditor() {
         stopAllAudioAndMic()
         if (_uiState.value.activeBookId == null) return
-        _uiState.update {
-            it.copy(
-                isFullTextEditorOpen = true,
-                isTimeMachineOpen = false,
-                timeMachineTargetClauseId = null,
-                selectedClauseId = null,
-                inspectedWord = null,
-                activeSparkQuestion = null,
-            )
-        }
+        _uiState.update { it.copy(isFullTextEditorOpen = true, isTimeMachineOpen = false, timeMachineTargetClauseId = null, selectedClauseId = null, inspectedWord = null, activeSparkQuestion = null) }
     }
 
-    fun closeFullTextEditor() {
-        _uiState.update { it.copy(isFullTextEditorOpen = false) }
-    }
+    fun closeFullTextEditor() = _uiState.update { it.copy(isFullTextEditorOpen = false) }
 
     fun saveFullTextEdit(newTitle: String, newFullText: String) {
         val bookId = _uiState.value.activeBookId ?: return
         stopAllAudioAndMic()
         scope.launch(Dispatchers.IO) {
-            val res = dispatchUserTool(
-                ToolId.EDIT_FULL_TEXT,
-                "bookId" to bookId,
-                "title" to newTitle,
-                "fullText" to newFullText,
-            )
+            val res = dispatchUserTool(ToolId.EDIT_FULL_TEXT, "bookId" to bookId, "title" to newTitle, "fullText" to newFullText)
             val changed = (res?.data?.get("changed") as? Boolean) == true
             refreshBookState(bookId) { st ->
                 val active = st.activeBook
                 val maxPage = ((active?.paginate()?.size ?: 1) - 1).coerceAtLeast(0)
-                val nextCursor = st.cursorAfterClauseId?.takeIf { cid -> active?.clauses?.any { it.id == cid } == true }
-                    ?: active?.clauses?.lastOrNull()?.id
-                st.copy(
-                    currentPageIndex = st.currentPageIndex.coerceAtMost(maxPage),
-                    cursorAfterClauseId = nextCursor,
-                    selectedClauseId = null,
-                    inspectedWord = null,
-                    activeSparkQuestion = null,
-                    isFullTextEditorOpen = false,
-                )
+                val nextCursor = st.cursorAfterClauseId?.takeIf { cid -> active?.clauses?.any { it.id == cid } == true } ?: active?.clauses?.lastOrNull()?.id
+                st.copy(currentPageIndex = st.currentPageIndex.coerceAtMost(maxPage), cursorAfterClauseId = nextCursor, selectedClauseId = null, inspectedWord = null, activeSparkQuestion = null, isFullTextEditorOpen = false)
             }
             if (changed) postNotice("已保存校对")
         }
@@ -450,7 +462,10 @@ class BookStudioController(
     fun onCharacterTapped(clause: Clause, charIndexInClause: Int) {
         if (_uiState.value.isRecording) return
         val span = LiteracyEngine.findWordAt(clause.text, charIndexInClause, clause.contextualPhrases) ?: return
-        val homophones = LiteracyEngine.suggestHomophones(span.word, span.pinyins)
+        val isEnglish = span.isEnglish
+        val englishEntry = if (isEnglish) EnglishWordDictionary.lookup(span.word) else null
+        val shouldLookupOnline = isEnglish && englishEntry == null && isAiConfigured
+        val homophones = if (isEnglish) emptyList() else LiteracyEngine.suggestHomophones(span.word, span.pinyins)
         val validAnns = clause.softAnnotations.filter { it.charIndex >= 0 && it.length > 0 && !it.suggestedWord.isNullOrBlank() }
         val softAnn = validAnns.firstOrNull { charIndexInClause in it.charIndex until (it.charIndex + it.length) }
             ?: validAnns.firstOrNull { it.charIndex < span.endCharIndex && (it.charIndex + it.length) > span.startCharIndex }
@@ -460,9 +475,14 @@ class BookStudioController(
             initialCharIndexInWord = (charIndexInClause - span.startCharIndex).coerceIn(0, lastIdx),
             softAnnotationOffsetInWord = softAnn?.let { (it.charIndex - span.startCharIndex).coerceIn(0, lastIdx) },
             softAnnotationLength = softAnn?.length ?: 0,
+            englishEntry = englishEntry,
+            isLookingUpEnglish = shouldLookupOnline,
         )
         env.speakStandardWord(span.word)
         _uiState.update { it.copy(selectedClauseId = null, inspectedWord = inspection, activeSparkQuestion = null) }
+        if (shouldLookupOnline) {
+            aiCoordinator.lookupEnglishWord(span.word, clause.id, span.startCharIndex)
+        }
     }
 
     fun applyHomophoneReplacement(inspection: ActiveWordInspection, candidate: String) =
@@ -488,13 +508,19 @@ class BookStudioController(
         val book = _uiState.value.activeBook ?: return
         val clause = book.clauses.firstOrNull { it.id == inspection.clauseId } ?: return
         val alreadyCollected = _uiState.value.collectedWords.any { it.word == inspection.span.word }
+        val effectivePinyins = if (inspection.span.isEnglish) {
+            val gloss = inspection.englishEntry?.compactGloss?.takeIf { it.isNotBlank() }
+            if (gloss != null) listOf(gloss) else inspection.span.pinyins
+        } else {
+            inspection.span.pinyins
+        }
         scope.launch(Dispatchers.IO) {
             val (updatedWords, added) = if (!alreadyCollected) {
-                val res = dispatchUserTool(ToolId.ADD_WORD_BOX_CARD, "bookId" to book.id, "clauseId" to clause.id, "word" to inspection.span.word, "pinyins" to inspection.span.pinyins)
+                val res = dispatchUserTool(ToolId.ADD_WORD_BOX_CARD, "bookId" to book.id, "clauseId" to clause.id, "word" to inspection.span.word, "pinyins" to effectivePinyins)
                 @Suppress("UNCHECKED_CAST")
                 val words = res?.data?.get("collectedWords") as? List<CollectedWordCard> ?: repo.listCollectedWords()
                 words to (res?.data?.get("added") as? Boolean ?: false)
-            } else repo.toggleCollectWord(inspection.span.word, inspection.span.pinyins, book, clause)
+            } else repo.toggleCollectWord(inspection.span.word, effectivePinyins, book, clause)
             _uiState.update { it.copy(collectedWords = updatedWords, lastMotionEvent = if (added) UiMotionEvent.WordBookmarked(inspection.span.word) else it.lastMotionEvent) }
         }
     }
@@ -515,17 +541,10 @@ class BookStudioController(
     fun testAiConnectivity(config: AiGatewayConfig) = aiSettings.testConnectivity(config)
 
     fun exportBook(book: StoryBook, mode: BookExportMode = BookExportMode.FULL_BUNDLE) {
-        postNotice(
-            when (mode) {
-                BookExportMode.AUDIO_ONLY -> "正在合并完整录音…"
-                BookExportMode.FULL_BUNDLE -> "正在打包故事录音与图文…"
-                BookExportMode.TEXT_ONLY -> "正在导出故事文字…"
-            },
-        )
+        postNotice(when (mode) { BookExportMode.AUDIO_ONLY -> "正在合并完整录音…"; BookExportMode.FULL_BUNDLE -> "正在打包故事录音与图文…"; BookExportMode.TEXT_ONLY -> "正在导出故事文字…" })
         scope.launch(Dispatchers.IO) {
             val latest = repo.getBook(book.id) ?: book
-            val msg = runCatching { env.exportBook(latest, mode) }
-                .getOrElse { "导出失败：${it.message ?: "请稍后重试"}" }
+            val msg = runCatching { env.exportBook(latest, mode) }.getOrElse { "导出失败：${it.message ?: "请稍后重试"}" }
             if (msg.isNotBlank()) postNotice(msg)
         }
     }
@@ -540,10 +559,7 @@ class BookStudioController(
         stopAllAudioAndMic(); aiCoordinator.cancelForBook(bookId)
         scope.launch(Dispatchers.IO) {
             repo.deleteBook(bookId)
-            _uiState.update { st ->
-                val base = if (st.activeBookId == bookId) st.withResetOverlayState(StudioDestination.SHELF, null) else st
-                base.copy(books = repo.listBooks())
-            }
+            _uiState.update { st -> (if (st.activeBookId == bookId) st.withResetOverlayState(StudioDestination.SHELF, null) else st).copy(books = repo.listBooks()) }
         }
     }
 

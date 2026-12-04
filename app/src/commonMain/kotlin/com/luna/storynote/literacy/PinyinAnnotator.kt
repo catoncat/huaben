@@ -236,8 +236,19 @@ object PinyinAnnotator {
                 val ch = text[i]
                 if (ch.isLetterOrDigit() && ch.code < 128) {
                     val start = i
-                    while (i < text.length && text[i].isLetterOrDigit() && text[i].code < 128) {
-                        i++
+                    while (i < text.length) {
+                        val cur = text[i]
+                        val isAsciiAlnum = cur.isLetterOrDigit() && cur.code < 128
+                        val isInternalApostrophe = (cur == '\'' || cur == '\u2019') &&
+                            i > start &&
+                            i + 1 < text.length &&
+                            text[i + 1].isLetter() &&
+                            text[i + 1].code < 128
+                        if (isAsciiAlnum || isInternalApostrophe) {
+                            i++
+                        } else {
+                            break
+                        }
                     }
                     out.add(
                         RubyCharCell(

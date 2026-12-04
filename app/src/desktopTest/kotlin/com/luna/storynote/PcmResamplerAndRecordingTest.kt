@@ -3,6 +3,7 @@ package com.luna.storynote
 import com.luna.storynote.audio.DoubaoAuthRepository
 import com.luna.storynote.audio.MicRecordingCoordinator
 import com.luna.storynote.audio.PcmResampler
+import com.luna.storynote.audio.TranscriptUtils
 import com.luna.storynote.audio.UtteranceStreamRecorder
 import com.luna.storynote.audio.WavFileStreamWriter
 import com.luna.storynote.model.AiGatewayConfig
@@ -395,6 +396,33 @@ class PcmResamplerAndRecordingTest {
             scope.cancel()
             tmp.deleteRecursively()
         }
+    }
+
+    @Test
+    fun trimAndNormalizePreservesSoftTabletSpeechAndSplitsBatchWithoutZeroSlices() {
+        // 3s soft voice (peak ~240, previously destroyed by hardcoded peakThreshold=340 -> 240ms stub!)
+        val softSpeech = synthesizeSinePcm(sampleRate = 16000, durationMs = 3000, amplitude = 240.0 / 32767.0)
+        val quietLead = synthesizeSinePcm(sampleRate = 16000, durationMs = 800, amplitude = 50.0 / 32767.0)
+        val combined = ByteArray(quietLead.size + softSpeech.size + quietLead.size)
+        System.arraycopy(quietLead, 0, combined, 0, quietLead.size)
+        System.arraycopy(softSpeech, 0, combined, quietLead.size, softSpeech.size)
+        System.arraycopy(quietLead, 0, combined, quietLead.size + softSpeech.size, quietLead.size)
+
+        val trimmed = TranscriptUtils.trimSilenceEdges(combined, expectedMinMs = 1500L)
+        val trimmedMs = (trimmed.size.toLong() * 1000L) / (16000L * 2L)
+        assertTrue("Soft speech must not be trimmed to a 240ms stub, got ${trimmedMs}ms", trimmedMs >= 2800L)
+
+        val normalized = TranscriptUtils.normalizeQuietSpeech(trimmed)
+        val boostedPeak = TranscriptUtils.framePeak(normalized)
+        assertTrue("Soft clear speech should be boosted to audible level, got peak=$boostedPeak", boostedPeak >= 1000)
+
+        // Batch of 3 simultaneously finalized utterances must each receive a proportional non-empty audio slice
+        val batch = TranscriptUtils.splitPcmForUtteranceBatch(
+            windowPcm = combined,
+            texts = listOf("一个小客人。", "他的名字叫恐龙先生，", "还有一条尾巴。"),
+        )
+        assertEquals(3, batch.size)
+        assertTrue("Every utterance in batch must receive > 600ms audio", batch.all { it.size > 16000 * 2 * 600 / 1000 })
     }
 
     private fun writeValidAuthCache(file: File) {

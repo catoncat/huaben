@@ -183,17 +183,28 @@ private fun FlippableWordCard(
         shadowElevation = 5.dp,
     ) {
         if (effectiveRotY <= 90f) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val isEngCard = card.word.any { it.isLetter() && it.code < 128 }
+            Box(
+                Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 Text(
                     text = card.word,
                     fontFamily = bookFont,
-                    fontSize = 42.sp,
+                    fontSize = when {
+                        !isEngCard -> 42.sp
+                        card.word.length <= 7 -> 32.sp
+                        else -> 24.sp
+                    },
                     fontWeight = FontWeight.Bold,
                     color = InkPrimary,
-                    letterSpacing = 4.sp,
+                    letterSpacing = if (isEngCard) 0.5.sp else 4.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         } else {
+            val isEngCard = card.word.any { it.isLetter() && it.code < 128 }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -206,17 +217,23 @@ private fun FlippableWordCard(
                     Text(
                         text = card.pinyins.joinToString(" "),
                         fontFamily = pinyinFont,
-                        fontSize = 17.sp,
+                        fontSize = if (isEngCard) 13.5.sp else 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = JadeInk,
-                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        maxLines = if (isEngCard) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = card.word,
                         fontFamily = bookFont,
-                        fontSize = if (card.word.length >= 4) 28.sp else 30.sp,
+                        fontSize = when {
+                            isEngCard && card.word.length > 9 -> 22.sp
+                            isEngCard -> 26.sp
+                            card.word.length >= 4 -> 28.sp
+                            else -> 30.sp
+                        },
                         fontWeight = FontWeight.Bold,
                         color = InkPrimary,
                         maxLines = 1,

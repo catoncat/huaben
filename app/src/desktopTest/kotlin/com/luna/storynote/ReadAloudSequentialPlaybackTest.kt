@@ -179,6 +179,54 @@ class ReadAloudSequentialPlaybackTest {
         }
     }
 
+    @Test
+    fun corruptedTinyAudioSpansFallBackToTtsInsteadOfSkipping() {
+        val tmp = createTempDirectory("read-along-corrupt-span-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val player = FakeAudioPlayer()
+        val env = FakeEnvironment(tmp, player)
+        try {
+            val wav = File(tmp, "book/takes/voice.wav")
+            writeToneWav(wav, durationMs = 3000)
+            // Reproduce the exact tablet failure: 9-char Chinese clause squashed into 144ms,
+            // and English clause squashed into 43ms — both must fall back to TTS, while the
+            // healthy 1800ms clause plays recorded audio.
+            val book = threeClauseBook(
+                tmp,
+                clauses = listOf(
+                    Clause("c1", "他的名字叫恐龙先生，", AudioSpan("t1", 0L, 144L)),
+                    Clause("c2", "Today is", AudioSpan("t1", 144L, 187L)),
+                    Clause("c3", "还有一条尾巴。", AudioSpan("t1", 500L, 2300L)),
+                ),
+                takes = listOf(AudioTake("t1", "takes/voice.wav", 3000L, 1L)),
+            )
+            val state = PlaybackState()
+            val coordinator = coordinator(env, scope, book, state)
+
+            coordinator.playBookFromClauseIndex(book.id, 0)
+
+            awaitUntil("corrupted 144ms clause should fall back to TTS") {
+                env.spoken == listOf("他的名字叫恐龙先生，")
+            }
+            assertTrue(env.completeTts())
+
+            awaitUntil("corrupted 43ms clause should fall back to TTS") {
+                env.spoken == listOf("他的名字叫恐龙先生，", "Today is")
+            }
+            assertTrue(env.completeTts())
+
+            awaitUntil("healthy 1800ms clause should play real audio") {
+                player.startedRanges == listOf(500L to 2300L)
+            }
+            assertTrue(player.completeRange())
+
+            awaitUntil("read-along should complete cleanly") { !state.fullBook.get() }
+        } finally {
+            scope.cancel()
+            tmp.deleteRecursively()
+        }
+    }
+
     private fun coordinator(
         env: FakeEnvironment,
         scope: CoroutineScope,

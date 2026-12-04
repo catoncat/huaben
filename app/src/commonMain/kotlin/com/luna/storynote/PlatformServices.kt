@@ -66,3 +66,5 @@ interface PlatformEnvironment {
 expect fun rememberPlatformBookFontFamily(): FontFamily
 
 expect fun decodeFileToImageBitmap(file: File): ImageBitmap?
+
+expect fun decodeBytesToImageBitmap(bytes: ByteArray): ImageBitmap?

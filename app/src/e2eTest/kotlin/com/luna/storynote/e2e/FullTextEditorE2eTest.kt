@@ -60,15 +60,15 @@ class FullTextEditorE2eTest {
 
         HeadlessUiHarness.openSession(controller, 900, 560).use { s ->
             val initial = s.renderFrames(10)
-            assertTrue(initial.hasTag("proofread_button"))
+            // Opening a book with content hides reader chrome by default for full-screen immersion
+            assertFalse("Reader chrome should stay hidden on initial open", initial.hasTag("proofread_button"))
             assertFalse(initial.hasTag("full_text_editor_sheet"))
 
-            // Short tap must NOT open adult keyboard editor (child protection)
-            val afterShortTap = s.tapTag("proofread_button")
-            assertFalse(afterShortTap.hasTag("full_text_editor_sheet"))
+            val revealed = s.tapTag("reader_chrome_toggle")
+            assertTrue("Tapping toggle reveals reader chrome", revealed.hasTag("proofread_button"))
 
-            // Long press opens full-text editor sheet
-            val opened = s.longPressTag("proofread_button")
+            // Single tap opens whole-book proofread & AI editor sheet immediately
+            val opened = s.tapTag("proofread_button")
             assertTrue(opened.hasTag("full_text_editor_sheet"))
             assertTrue(opened.hasTag("full_text_title_input"))
             assertTrue(opened.hasTag("full_text_body_input"))
@@ -81,7 +81,7 @@ class FullTextEditorE2eTest {
             assertTrue(repo.timeMachine.listSnapshots(blank.id).isEmpty())
 
             // Re-open, fix typos, and save -> preserves audio spans and records one TimeMachine snapshot
-            assertTrue(s.longPressTag("proofread_button").hasTag("full_text_editor_sheet"))
+            assertTrue(s.tapTag("proofread_button").hasTag("full_text_editor_sheet"))
             controller.saveFullTextEdit(
                 newTitle = "小恐龙出门",
                 newFullText = "小恐龙慢慢地走出了房间。天上的太阳亮晶晶。",

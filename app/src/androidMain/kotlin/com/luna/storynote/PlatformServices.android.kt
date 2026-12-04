@@ -5,7 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
-import android.media.MediaPlayer
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -41,6 +42,15 @@ actual fun decodeFileToImageBitmap(file: File): ImageBitmap? {
     }
 }
 
+actual fun decodeBytesToImageBitmap(bytes: ByteArray): ImageBitmap? {
+    if (bytes.isEmpty()) return null
+    return try {
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    } catch (_: Throwable) {
+        null
+    }
+}
+
 class AndroidPlatformEnvironment(
     private val appContext: Context,
     private val activityProvider: () -> Activity?,
@@ -53,6 +63,9 @@ class AndroidPlatformEnvironment(
     private val ttsLock = Any()
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var ttsInitFailed = false
+    private var ttsSupportsEnglish = false
+    private var ttsCurrentLocale: Locale = Locale.CHINA
     private var pendingUtterance: String? = null
     private var pendingUtteranceId: String? = null
     private var pendingCompletion: (() -> Unit)? = null
@@ -67,6 +80,8 @@ class AndroidPlatformEnvironment(
                 if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                     tts?.setLanguage(Locale.CHINESE)
                 }
+                ttsSupportsEnglish = (tts?.isLanguageAvailable(Locale.US) ?: TextToSpeech.LANG_NOT_SUPPORTED) >= TextToSpeech.LANG_AVAILABLE
+                ttsCurrentLocale = Locale.CHINA
                 tts?.setSpeechRate(0.86f)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) = Unit
@@ -75,6 +90,8 @@ class AndroidPlatformEnvironment(
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) = finishTtsUtterance(utteranceId)
+
+                    override fun onError(utteranceId: String?, errorCode: Int) = finishTtsUtterance(utteranceId)
 
                     override fun onStop(utteranceId: String?, interrupted: Boolean) =
                         finishTtsUtterance(utteranceId)
@@ -89,16 +106,45 @@ class AndroidPlatformEnvironment(
                 }
                 val (word, utteranceId, completion) = queued
                 if (!word.isNullOrBlank() && utteranceId != null) {
-                    // Keep active-utterance bookkeeping atomic with the ready flag so a
-                    // concurrent speak() cannot be overwritten by this queued utterance.
+                    var failedImmediate: (() -> Unit)? = null
                     synchronized(ttsLock) {
                         if (ttsReady) {
+                            applyTtsLocaleLocked(tts, word)
                             activeUtteranceId = utteranceId
                             activeCompletion = completion
-                            tts?.speak(word, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                            val rc = tts?.speak(word, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                            if (rc == null || rc == TextToSpeech.ERROR) {
+                                activeUtteranceId = null
+                                activeCompletion = null
+                                failedImmediate = completion
+                            }
                         }
                     }
+                    failedImmediate?.invoke()
                 }
+            } else {
+                val droppedCompletion = synchronized(ttsLock) {
+                    ttsInitFailed = true
+                    val cb = pendingCompletion
+                    pendingUtterance = null
+                    pendingUtteranceId = null
+                    pendingCompletion = null
+                    cb
+                }
+                droppedCompletion?.invoke()
+            }
+        }
+    }
+
+    private fun applyTtsLocaleLocked(engine: TextToSpeech?, text: String) {
+        if (engine == null || !ttsSupportsEnglish) return
+        val wantsEnglish = text.any { (it in 'a'..'z') || (it in 'A'..'Z') } &&
+            text.none { it.code in 0x4E00..0x9FFF || it.code in 0x3400..0x4DBF }
+        val target = if (wantsEnglish) Locale.US else Locale.CHINA
+        if (ttsCurrentLocale != target) {
+            val rc = engine.setLanguage(target)
+            if (rc != TextToSpeech.LANG_MISSING_DATA && rc != TextToSpeech.LANG_NOT_SUPPORTED) {
+                ttsCurrentLocale = target
             }
         }
     }
@@ -117,7 +163,7 @@ class AndroidPlatformEnvironment(
 
     override fun createPcmMic(): PlatformPcmMic = AndroidPcmMic(appContext)
 
-    override fun createAudioPlayer(): PlatformAudioPlayer = AndroidClipPlayer(appContext.cacheDir)
+    override fun createAudioPlayer(): PlatformAudioPlayer = AndroidClipPlayer()
 
     override fun speakStandardWord(word: String) {
         speakStandardWordAndAwait(word) {}
@@ -130,7 +176,9 @@ class AndroidPlatformEnvironment(
         }
         val utteranceId = "word_tts_${nextUtteranceSeq++}"
         return synchronized(ttsLock) {
-            if (!ttsReady) {
+            if (ttsInitFailed) {
+                false
+            } else if (!ttsReady) {
                 pendingUtterance = word
                 pendingUtteranceId = utteranceId
                 pendingCompletion = onCompleted
@@ -142,6 +190,7 @@ class AndroidPlatformEnvironment(
                 } else {
                     // Flush drops the previous utterance; its stale progress callback is ignored
                     // because activeUtteranceId no longer matches.
+                    applyTtsLocaleLocked(engine, word)
                     activeUtteranceId = utteranceId
                     activeCompletion = onCompleted
                     val result = engine.speak(word, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
@@ -314,16 +363,19 @@ class AndroidPlatformEnvironment(
     }
 }
 
-private class AndroidClipPlayer(
-    private val cacheDir: File,
-) : PlatformAudioPlayer {
+/**
+ * Direct PCM [AudioTrack] clip player for Android.
+ * Eliminates temp WAV file writes, `fd.sync()` stalls on the main thread, and MediaPlayer
+ * codec/Binder glitches on Huawei/HarmonyOS devices that previously caused dropped clauses.
+ */
+private class AndroidClipPlayer : PlatformAudioPlayer {
     private val lock = Any()
 
     @Volatile
-    private var mp: MediaPlayer? = null
+    private var activeTrack: AudioTrack? = null
 
     @Volatile
-    private var tempSliceFile: File? = null
+    private var playThread: Thread? = null
 
     @Volatile
     private var stopped = false
@@ -336,122 +388,144 @@ private class AndroidClipPlayer(
         if (!wavFile.isFile || !wavFile.canRead() || wavFile.length() <= 44L) {
             return
         }
-        stopped = false
-        val completedFired = AtomicBoolean(false)
-
-        val playFile: File
-        var createdTemp: File? = null
-        if (startMs > 0L || endMs > 0L) {
-            val playDir = File(cacheDir, "playback_slices").apply { mkdirs() }
-            val tmp = File(playDir, "slice_${System.nanoTime()}.wav")
-            val durMs = try {
-                WavAudioFiles.sliceWavToFile(wavFile, tmp, startMs, endMs)
-            } catch (_: Throwable) {
-                0L
-            }
-            if (durMs <= 20L || !tmp.isFile || tmp.length() <= 44L) {
-                tmp.delete()
-                if (startMs <= 0L) {
-                    playFile = wavFile
-                } else {
-                    if (completedFired.compareAndSet(false, true)) onCompleted()
-                    return
-                }
-            } else {
-                createdTemp = tmp
-                playFile = tmp
-            }
-        } else {
-            playFile = wavFile
-        }
-
-        var player: MediaPlayer? = null
-        try {
-            val created = MediaPlayer()
-            player = created
-            created.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build(),
-            )
-            created.setDataSource(playFile.absolutePath)
-            created.prepare()
-            created.setOnCompletionListener { finished ->
-                var fileToDelete: File? = null
-                synchronized(lock) {
-                    if (mp === finished) {
-                        mp = null
-                        activePlaying = false
-                        fileToDelete = tempSliceFile
-                        tempSliceFile = null
-                    }
-                }
-                try { finished.release() } catch (_: Exception) {}
-                fileToDelete?.delete()
-                if (!stopped && completedFired.compareAndSet(false, true)) {
-                    onCompleted()
-                }
-            }
-            created.setOnErrorListener { failedPlayer, _, _ ->
-                var fileToDelete: File? = null
-                synchronized(lock) {
-                    if (mp === failedPlayer) {
-                        mp = null
-                        activePlaying = false
-                        fileToDelete = tempSliceFile
-                        tempSliceFile = null
-                    }
-                }
-                try { failedPlayer.release() } catch (_: Exception) {}
-                fileToDelete?.delete()
-                if (!stopped && completedFired.compareAndSet(false, true)) {
-                    onCompleted()
-                }
-                true
-            }
-            synchronized(lock) {
-                if (stopped) {
-                    try { created.release() } catch (_: Exception) {}
-                    createdTemp?.delete()
-                    return
-                }
-                mp = created
-                tempSliceFile = createdTemp
-                activePlaying = true
-            }
-            created.start()
+        val slice = try {
+            WavAudioFiles.readPcmRange(wavFile, startMs, endMs)
         } catch (_: Throwable) {
-            synchronized(lock) {
-                if (mp === player) mp = null
-                activePlaying = false
-            }
-            try { player?.release() } catch (_: Exception) {}
-            createdTemp?.delete()
-            stop()
+            null
+        } ?: return
+
+        val pcm = slice.pcmBytes
+        val sliceDurMs = (slice.actualEndMs - slice.actualStartMs).coerceAtLeast(0L)
+        if (pcm.isEmpty() || sliceDurMs <= 20L) {
+            // Do NOT fire onCompleted() — leave isPlaying=false so AudioPlaybackCoordinator falls back to TTS.
+            return
         }
+
+        val fmt = slice.format
+        val channelMask = if (fmt.channels >= 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+        val encoding = if (fmt.bitsPerSample == 8) AudioFormat.ENCODING_PCM_8BIT else AudioFormat.ENCODING_PCM_16BIT
+        val minBuf = AudioTrack.getMinBufferSize(fmt.sampleRate, channelMask, encoding)
+        if (minBuf <= 0) return
+        val bufSize = maxOf(minBuf * 2, (fmt.bytesPerSecond / 10L).toInt().coerceAtLeast(4096))
+
+        val track = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(fmt.sampleRate)
+                        .setChannelMask(channelMask)
+                        .setEncoding(encoding)
+                        .build(),
+                )
+                .setBufferSizeInBytes(bufSize)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        } catch (_: Throwable) {
+            return
+        }
+
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            runCatching { track.release() }
+            return
+        }
+
+        val completedFired = AtomicBoolean(false)
+        synchronized(lock) {
+            stopped = false
+            activeTrack = track
+            activePlaying = true
+        }
+
+        val totalFrames = (pcm.size / fmt.blockAlign).toLong().coerceAtLeast(1L)
+        val bufferDrainCapMs = ((bufSize.toLong() * 1000L) / fmt.bytesPerSecond.coerceAtLeast(1L)) + 160L
+
+        val worker = Thread(
+            {
+                var wroteAll = false
+                try {
+                    track.play()
+                    var off = 0
+                    val chunkSize = 4096
+                    while (!stopped && off < pcm.size) {
+                        val toWrite = minOf(chunkSize, pcm.size - off)
+                        val written = track.write(pcm, off, toWrite, AudioTrack.WRITE_BLOCKING)
+                        if (written < 0) {
+                            break
+                        }
+                        if (written == 0) {
+                            Thread.sleep(5L)
+                            continue
+                        }
+                        off += written
+                    }
+                    if (!stopped && off >= pcm.size) {
+                        wroteAll = true
+                        // Wait cleanly for the AudioTrack hardware buffer to finish playing out the tail.
+                        val drainDeadline = System.currentTimeMillis() + bufferDrainCapMs
+                        while (!stopped && System.currentTimeMillis() < drainDeadline) {
+                            val head = try {
+                                track.playbackHeadPosition.toLong() and 0xFFFF_FFFFL
+                            } catch (_: Throwable) {
+                                totalFrames
+                            }
+                            if (head >= totalFrames) break
+                            Thread.sleep(15L)
+                        }
+                    }
+                } catch (_: Throwable) {
+                    wroteAll = false
+                } finally {
+                    synchronized(lock) {
+                        if (activeTrack === track) {
+                            activeTrack = null
+                            activePlaying = false
+                        }
+                        if (playThread === Thread.currentThread()) playThread = null
+                    }
+                    runCatching { if (track.playState == AudioTrack.PLAYSTATE_PLAYING) track.stop() }
+                    runCatching { track.release() }
+                    if (wroteAll && !stopped && completedFired.compareAndSet(false, true)) {
+                        onCompleted()
+                    }
+                }
+            },
+            "story-clip-player",
+        ).apply {
+            isDaemon = true
+        }
+        synchronized(lock) { playThread = worker }
+        worker.start()
     }
 
     override fun stop() {
-        var detachedPlayer: MediaPlayer?
-        var fileToDelete: File?
+        val detachedTrack: AudioTrack?
+        val worker: Thread?
         synchronized(lock) {
             stopped = true
             activePlaying = false
-            detachedPlayer = mp
-            mp = null
-            fileToDelete = tempSliceFile
-            tempSliceFile = null
+            detachedTrack = activeTrack
+            activeTrack = null
+            worker = playThread
+            playThread = null
         }
-        detachedPlayer?.let {
-            try { if (it.isPlaying) it.stop() } catch (_: Exception) {}
-            try { it.release() } catch (_: Exception) {}
+        // Pause/flush/stop unblocks WRITE_BLOCKING immediately; the worker thread owns track.release()
+        // so native AudioTrack is never freed while write() is still unwinding.
+        detachedTrack?.let {
+            runCatching { it.pause() }
+            runCatching { it.flush() }
+            runCatching { it.stop() }
         }
-        fileToDelete?.delete()
+        if (worker != null && worker !== Thread.currentThread()) {
+            runCatching { worker.join(400L) }
+        }
     }
 
     override val isPlaying: Boolean
-        get() = synchronized(lock) {
-            activePlaying || (try { mp?.isPlaying == true } catch (_: Exception) { false })
-        }
+        get() = synchronized(lock) { activePlaying }
 }

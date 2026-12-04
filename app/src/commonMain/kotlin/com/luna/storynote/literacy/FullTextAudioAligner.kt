@@ -24,7 +24,7 @@ object FullTextAudioAligner {
         if (book.clauses.isEmpty()) return ""
         return book.paginate()
             .flatMap { it.paragraphs }
-            .joinToString("\n\n") { para -> para.clauses.joinToString("") { it.text } }
+            .joinToString("\n\n") { para -> StoryBookFormatter.joinClausesReadable(para.clauses.map { it.text }) }
     }
 
     fun reconcileBook(
@@ -39,7 +39,12 @@ object FullTextAudioAligner {
 
         val initialRendered = renderEditableFullText(book).trim()
         val normalizedEdited = editedFullText.replace("\r\n", "\n").replace('\r', '\n').trim()
-        val nextClauses = if (normalizedEdited == initialRendered) {
+        val hasFragmentedAscii = book.paginate().flatMap { it.paragraphs }.any { para ->
+            para.clauses.size >= 2 &&
+                StoryBookFormatter.isPredominantlyAscii(para.clauses.joinToString(" ") { it.text }) &&
+                para.clauses.sumOf { it.text.length } / para.clauses.size < 22
+        }
+        val nextClauses = if (normalizedEdited == initialRendered && !hasFragmentedAscii) {
             book.clauses
         } else {
             reconcileClauses(book, normalizedEdited, clauseIdGenerator)
@@ -115,16 +120,20 @@ object FullTextAudioAligner {
 
     private fun buildTargetClauseDrafts(book: StoryBook, rawParagraphs: List<String>): List<TargetClauseDraft> {
         val oldParagraphs = book.paginate().flatMap { it.paragraphs }
-        val oldParagraphTexts = oldParagraphs.map { para -> para.clauses.joinToString("") { it.text } }
+        val oldParagraphTexts = oldParagraphs.map { para -> StoryBookFormatter.joinClausesReadable(para.clauses.map { it.text }) }
         val usedOldParaIndices = BooleanArray(oldParagraphTexts.size)
         val drafts = mutableListOf<TargetClauseDraft>()
 
         for ((pIdx, paraText) in rawParagraphs.withIndex()) {
             val isLastParagraph = pIdx == rawParagraphs.lastIndex
             val exactIdx = oldParagraphTexts.indices.firstOrNull { !usedOldParaIndices[it] && oldParagraphTexts[it] == paraText }
-            if (exactIdx != null) {
+            val orig = exactIdx?.let { oldParagraphs[it].clauses }
+            val fragmentedAscii = orig != null &&
+                orig.size >= 2 &&
+                StoryBookFormatter.isPredominantlyAscii(paraText) &&
+                orig.sumOf { it.text.length } / orig.size < 22
+            if (exactIdx != null && orig != null && !fragmentedAscii) {
                 usedOldParaIndices[exactIdx] = true
-                val orig = oldParagraphs[exactIdx].clauses
                 for ((cIdx, oc) in orig.withIndex()) {
                     val breakAfter = if (cIdx == orig.lastIndex) !isLastParagraph else oc.paragraphBreakAfter
                     drafts.add(TargetClauseDraft(oc.text, breakAfter))
@@ -230,8 +239,10 @@ object FullTextAudioAligner {
     }
 
     private fun cleanBookTitle(rawTitle: String, fallback: String): String {
-        val cleaned = rawTitle.replace("\r", " ").replace("\n", " ").trim()
-            .trim('。', '，', '！', '？', '《', '》', '“', '”').take(24)
+        val trimmed = rawTitle.replace("\r", " ").replace("\n", " ").trim()
+            .trim('。', '，', '！', '？', '《', '》', '“', '”')
+        val maxLen = if (StoryBookFormatter.isPredominantlyAscii(trimmed)) 42 else 24
+        val cleaned = trimmed.take(maxLen).trim()
         return cleaned.ifEmpty { fallback.ifBlank { "未命名故事" } }
     }
 

@@ -22,7 +22,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -61,7 +64,10 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luna.storynote.literacy.RubyClusterer
+import com.luna.storynote.ui.icons.IconCloseCross
 import com.luna.storynote.ui.icons.IconMicCapsule
+import com.luna.storynote.ui.icons.IconSparkStar
+import com.luna.storynote.ui.motion.springCombinedPressScale
 import com.luna.storynote.ui.motion.springPressScale
 
 @Composable
@@ -70,46 +76,45 @@ internal fun BookIllustrationPanel(
     bitmap: ImageBitmap,
     modifier: Modifier = Modifier,
 ) {
-    val stops = remember {
+    // 温和的 6.5% 纸缘水彩羽化：按原图真实比例完整显示（不裁切主体），
+    // 边缘柔和融进米色棉纸，既有绘本氛围又能直接看清 90%+ 画面细节。
+    val edgeFeatherStops = remember {
         arrayOf(
-            0.00f to Color.Transparent, 0.04f to Color.Black.copy(alpha = 0.08f),
-            0.11f to Color.Black.copy(alpha = 0.58f), 0.19f to Color.Black,
-            0.81f to Color.Black, 0.89f to Color.Black.copy(alpha = 0.58f),
-            0.96f to Color.Black.copy(alpha = 0.08f), 1.00f to Color.Transparent,
+            0.00f to Color.Transparent,
+            0.025f to Color.Black.copy(alpha = 0.35f),
+            0.065f to Color.Black.copy(alpha = 0.92f),
+            0.095f to Color.Black,
+            0.905f to Color.Black,
+            0.935f to Color.Black.copy(alpha = 0.92f),
+            0.975f to Color.Black.copy(alpha = 0.35f),
+            1.00f to Color.Transparent,
         )
     }
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .testTag("page_illustration_$pageIndex")
             .semantics { contentDescription = "插图" },
+        contentAlignment = Alignment.Center,
     ) {
+        val imgRatio = if (bitmap.height > 0) {
+            (bitmap.width.toFloat() / bitmap.height.toFloat()).coerceIn(0.55f, 2.4f)
+        } else 1.5f
+        val boxRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else imgRatio
+        val fittedMod = if (boxRatio > imgRatio) {
+            Modifier.fillMaxHeight().aspectRatio(imgRatio)
+        } else {
+            Modifier.fillMaxWidth().aspectRatio(imgRatio)
+        }
         Image(
             bitmap = bitmap,
             contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
+            contentScale = ContentScale.FillBounds,
+            modifier = fittedMod
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                 .drawWithContent {
                     drawContent()
-                    drawRect(brush = Brush.horizontalGradient(*stops), blendMode = BlendMode.DstIn)
-                    drawRect(brush = Brush.verticalGradient(*stops), blendMode = BlendMode.DstIn)
-                    if (size.width > 0f && size.height > 0f) {
-                        withTransform({ scale(scaleX = 1f, scaleY = size.height / size.width, pivot = center) }) {
-                            val r = size.width * 0.54f
-                            val cover = size.width.coerceAtLeast(size.height) * 1.6f
-                            drawRect(
-                                topLeft = Offset(center.x - cover, center.y - cover),
-                                size = Size(cover * 2f, cover * 2f),
-                                brush = Brush.radialGradient(
-                                    0.58f to Color.Black, 0.80f to Color.Black.copy(alpha = 0.68f),
-                                    0.94f to Color.Black.copy(alpha = 0.14f), 1.00f to Color.Transparent,
-                                    center = center, radius = r,
-                                ),
-                                blendMode = BlendMode.DstIn,
-                            )
-                        }
-                    }
+                    drawRect(brush = Brush.horizontalGradient(*edgeFeatherStops), blendMode = BlendMode.DstIn)
+                    drawRect(brush = Brush.verticalGradient(*edgeFeatherStops), blendMode = BlendMode.DstIn)
                 },
         )
     }
@@ -195,6 +200,9 @@ internal fun EmptyWatercolorArtFrame(
 @Composable
 internal fun EmptyPageDinoPrompt(
     bookFont: FontFamily,
+    isAiConfigured: Boolean = false,
+    isVoiceSparkSpeaking: Boolean = false,
+    onTriggerSpark: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val promptText = "点下面小红钮，讲出你的第一句话吧"
@@ -227,6 +235,28 @@ internal fun EmptyPageDinoPrompt(
                 pinyinMinHeight = 14.dp,
             )
         }
+        if (isAiConfigured) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (isVoiceSparkSpeaking) JadeSoft else BookPaperWarm)
+                    .border(1.dp, JadeInk.copy(alpha = 0.30f), CircleShape)
+                    .testTag("spark_star_button")
+                    .semantics { contentDescription = "灵感" }
+                    .springPressScale(pressedScale = 0.94f, enabled = !isVoiceSparkSpeaking, onClick = onTriggerSpark)
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                IconSparkStar(color = JadeInk, size = 14.dp)
+                Text(
+                    text = if (isVoiceSparkSpeaking) "小恐龙正在想点子…" else "不知道讲什么？问问小恐龙",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = JadeInk,
+                )
+            }
+        }
     }
 }
 
@@ -237,18 +267,25 @@ internal fun PageFooterIndicator(
     showPortraitPageDots: Boolean,
     isJustStamped: Boolean,
     onSelectPage: (Int) -> Unit,
+    onToggleChrome: () -> Unit = {},
 ) {
     val stampScale by animateFloatAsState(
         targetValue = if (isJustStamped) 1.28f else 1.0f,
         animationSpec = spring(dampingRatio = 0.52f, stiffness = 380f),
         label = "pageStamp",
     )
+    val pageLabel = if (pageCount > 1) "— ${pageIndex + 1} / $pageCount —" else "— ${pageIndex + 1} —"
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 2.dp, bottom = 4.dp),
+            .testTag("reader_chrome_toggle")
+            .semantics { contentDescription = "显示或隐藏菜单" }
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                onToggleChrome()
+            }
+            .padding(top = 1.dp, bottom = 1.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (showPortraitPageDots && pageCount > 1) {
             Row(
@@ -267,7 +304,7 @@ internal fun PageFooterIndicator(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                             ) { onSelectPage(idx) }
-                            .padding(horizontal = 3.dp, vertical = 4.dp),
+                            .padding(horizontal = 3.dp, vertical = 2.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
@@ -282,9 +319,9 @@ internal fun PageFooterIndicator(
             }
         }
         Text(
-            text = "— ${pageIndex + 1} —",
+            text = pageLabel,
             fontFamily = FontFamily.Serif,
-            fontSize = 12.5.sp,
+            fontSize = 12.sp,
             fontWeight = if (isJustStamped) FontWeight.Bold else FontWeight.Normal,
             color = if (isJustStamped) Vermilion else InkSubtle,
             modifier = Modifier.scale(stampScale),
@@ -304,37 +341,41 @@ internal fun BookTitleBlock(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // 轻点书名听标题，长按书名直接语音改书名（零多余按钮，保持纸质绘本卷首美感）
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .springPressScale(pressedScale = 0.97f, onClick = onPlayTitle)
+                .testTag("book_title_block")
+                .semantics { contentDescription = "故事书名" }
+                .springCombinedPressScale(
+                    pressedScale = 0.97f,
+                    onClick = onPlayTitle,
+                    onLongClick = onSpeakNewTitle,
+                )
                 .padding(horizontal = 4.dp, vertical = 2.dp),
         ) {
             RubyBookTitle(title = title, bookFont = bookFont, centerAlign = true, hanziSize = 20.sp, pinyinSize = 10.sp)
         }
 
-        Spacer(Modifier.height(3.dp))
-
-        Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(if (isSpeakingTitle) Vermilion else BookPaperWarm)
-                .border(1.dp, if (isSpeakingTitle) Vermilion else BookOutline, CircleShape)
-                .testTag("title_mic_button")
-                .semantics { contentDescription = "修改书名" }
-                .springPressScale(pressedScale = 0.92f, onClick = onSpeakNewTitle)
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            IconMicCapsule(color = if (isSpeakingTitle) Color.White else InkSecondary, size = 12.dp)
-            Text(
-                text = if (isSpeakingTitle) "正在听…" else "改书名",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                color = if (isSpeakingTitle) Color.White else InkSubtle,
-            )
+        if (isSpeakingTitle) {
+            Spacer(Modifier.height(5.dp))
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Vermilion)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                IconMicCapsule(color = Color.White, size = 12.dp)
+                Text(
+                    text = "正在听新书名…",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color.White,
+                )
+            }
         }
     }
 }
@@ -382,6 +423,45 @@ fun RubyBookTitle(
                 minHanziWidth = adaptedMinW,
                 pinyinMinHeight = 18.dp,
             )
+        }
+    }
+}
+
+/**
+ * 全屏查看插图：点击任意处或右上角关闭。
+ * 绘本页里的插图是缩放显示的，孩子/家长需要能看清整张图。
+ */
+@Composable
+internal fun FullscreenArtworkViewer(
+    bitmap: ImageBitmap,
+    onDismiss: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xF2000000))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() }
+            .testTag("fullscreen_artwork"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = "插图全屏",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize().padding(20.dp),
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(20.dp)
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Color(0x66000000))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() }
+                .semantics { contentDescription = "关闭大图" },
+            contentAlignment = Alignment.Center,
+        ) {
+            IconCloseCross(color = Color.White, size = 20.dp)
         }
     }
 }

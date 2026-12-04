@@ -193,6 +193,7 @@ class ToolBus @JvmOverloads constructor(
         val uttStartMs = longParam(params, "uttStartMs") ?: 0L
         val uttEndMs = longParam(params, "uttEndMs") ?: 0L
         val takeDurMs = longParam(params, "takeDurationMs") ?: 0L
+        val vadPauseMs = longListParam(params, "vadPauseMs")
         val paraBreak = boolParam(params, "paragraphBreakAfter", "forceParagraphBreak") ?: false
         val (updated, inserted) = repo.insertUtteranceWithClauses(
             bookId = bookId,
@@ -206,6 +207,7 @@ class ToolBus @JvmOverloads constructor(
             forceParagraphBreak = paraBreak,
             actionLabel = label,
             toolName = toolId.toolName,
+            vadPauseMs = vadPauseMs,
         )
         return ToolResult.Success(toolId, data = mapOf("insertedClauses" to inserted), book = updated)
     }
@@ -275,6 +277,7 @@ class ToolBus @JvmOverloads constructor(
             uttStartMs = longParam(params, "uttStartMs") ?: 0L,
             uttEndMs = longParam(params, "uttEndMs") ?: 0L,
             takeDurationMs = longParam(params, "takeDurationMs") ?: 0L,
+            vadPauseMs = longListParam(params, "vadPauseMs"),
         ) ?: return ToolResult.Error(toolId, "Book not found: $bookId")
         return ToolResult.Success(toolId, book = updated)
     }
@@ -445,6 +448,20 @@ class ToolBus @JvmOverloads constructor(
         for (k in keys) {
             val v = params[k] as? Collection<*> ?: continue
             return v.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+        }
+        return emptyList()
+    }
+
+    private fun longListParam(params: Map<String, Any?>, vararg keys: String): List<Long> {
+        for (k in keys) {
+            val v = params[k] as? Collection<*> ?: continue
+            return v.mapNotNull {
+                when (it) {
+                    is Number -> it.toLong()
+                    is String -> it.toLongOrNull()
+                    else -> null
+                }
+            }
         }
         return emptyList()
     }

@@ -7,12 +7,14 @@
 #   3. Domestic CNB auto-update channel publish (huaben-v<ver>.apk + huaben-latest.apk + ETag verify)
 #   4. Website release metadata sync (website/releases.json; HTML/QR stay permanently bound to latest)
 #   5. Git commit & push + lightweight GitHub Release (with CNB direct link; skips slow uploads.github.com)
+#   6. Deploy website/ to m0m.app via Cloudflare CLI (`cf deploy website`) and verify live releases.json
 #
 # Usage:
-#   ./scripts/release.sh <version, e.g. 1.2.1> "<note1>" ["<note2>" ...]
+#   ./scripts/release.sh <version, e.g. 1.4.0> "<note1>" ["<note2>" ...]
 #   Flags:
 #     --skip-tests      Skip :app:desktopTest when tests already passed on the same code
 #     --skip-build      Reuse existing dist/huaben-v<ver>.apk without rebuilding
+#     --skip-site       Skip deploying website/ to m0m.app
 #     --no-commit       Skip git commit/push and GitHub Release creation
 #     --github-apk      Also upload APK asset to GitHub Releases (off by default; slow on CN links)
 set -euo pipefail
@@ -24,6 +26,7 @@ export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/
 
 SKIP_TESTS=0
 SKIP_BUILD=0
+SKIP_SITE=0
 NO_COMMIT=0
 UPLOAD_GH_APK=0
 POSITIONAL=()
@@ -32,6 +35,7 @@ for arg in "$@"; do
   case "$arg" in
     --skip-tests) SKIP_TESTS=1 ;;
     --skip-build) SKIP_BUILD=1 ;;
+    --skip-site) SKIP_SITE=1 ;;
     --no-commit) NO_COMMIT=1 ;;
     --github-apk) UPLOAD_GH_APK=1 ;;
     -h|--help)
@@ -187,9 +191,20 @@ if [ "$NO_COMMIT" -eq 0 ]; then
   if [ "$UPLOAD_GH_APK" -eq 1 ]; then
     GODEBUG=http2client=0 gh release upload "$TAG" "$APK_OUT" --repo "$GH_REPO" --clobber
   fi
-  echo "[5/5] Git pushed & GitHub Release ${TAG} synced in $(( $(step_ts) - T_STEP ))s"
+  echo "[5/6] Git pushed & GitHub Release ${TAG} synced in $(( $(step_ts) - T_STEP ))s"
 else
-  echo "[5/5] Skipped git push & GitHub Release (--no-commit)"
+  echo "[5/6] Skipped git push & GitHub Release (--no-commit)"
+fi
+
+# 6. Deploy website/ to m0m.app via Cloudflare CLI
+T_STEP="$(step_ts)"
+if [ "$SKIP_SITE" -eq 0 ] && command -v cf >/dev/null 2>&1; then
+  echo "[6/6] Deploying website/ to m0m.app..."
+  cf deploy website
+  LIVE_VER="$(curl -fsSL "https://m0m.app/releases.json?_t=$(date +%s)" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)"
+  echo "[6/6] m0m.app deployed (live releases.json version=${LIVE_VER:-unknown}) in $(( $(step_ts) - T_STEP ))s"
+else
+  echo "[6/6] Skipped m0m.app deploy (SKIP_SITE=${SKIP_SITE})"
 fi
 
 echo "=== RELEASE ${TAG} DONE in $(( $(date +%s) - T0 ))s ==="

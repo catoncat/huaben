@@ -8,6 +8,7 @@ import com.luna.storynote.agent.ToolResult
 import com.luna.storynote.model.AiGatewayConfig
 import com.luna.storynote.model.BookBible
 import com.luna.storynote.model.Clause
+import com.luna.storynote.model.IllustrationStyle
 import java.io.File
 import java.util.UUID
 
@@ -27,6 +28,7 @@ class IllustrationAgent(
         config: AiGatewayConfig,
         bookId: String,
         pageIndex: Int,
+        styleOverride: IllustrationStyle? = null,
     ): IllustrationResult {
         if (!config.isConfigured) {
             return IllustrationResult(false, pageIndex, null, "", "AI未配置")
@@ -52,7 +54,8 @@ class IllustrationAgent(
             return IllustrationResult(false, pageIndex, null, "", "故事不存在")
         }
 
-        val prompt = compilePrompt(book.title, pageText, bible)
+        val effectiveStyle = styleOverride ?: book.artStyle
+        val prompt = compilePrompt(book.title, pageText, bible, effectiveStyle)
         val imageBytes = aiClient.generateImage(config, prompt, size = "1024x1024")
         if (imageBytes.size <= 64) {
             return IllustrationResult(false, pageIndex, null, prompt, "生成图片数据无效")
@@ -105,9 +108,10 @@ class IllustrationAgent(
         bookTitle: String,
         pageText: String,
         bible: BookBible,
+        style: IllustrationStyle = IllustrationStyle.WATERCOLOR,
     ): String {
         val parts = mutableListOf<String>()
-        parts.add(STYLE_LOCK)
+        parts.add(style.promptDirectives)
         if (bible.protagonistTraits.isNotEmpty()) {
             parts.add("Consistent main character traits (locked): ${bible.protagonistTraits.joinToString("，")}.")
         }
@@ -121,11 +125,6 @@ class IllustrationAgent(
     }
 
     companion object {
-        private const val STYLE_LOCK =
-            "Warm hand-painted watercolor children's picture book illustration (温暖水彩绘本风格), " +
-                "soft translucent gouache washes, delicate ink-brush contours, textured cream cotton paper grain, " +
-                "and soft organic watercolor edges fading into warm cream paper."
-
         private const val STRICT_GUARDRAIL =
             "Strict guardrail: pure visual artwork with no text, no words, no letters, no Chinese characters, " +
                 "no Hanzi, no Pinyin, no numbers, no speech bubbles, no watermark, no signature, no border frame (严禁任何文字、汉字、拼音、数字或水印)."

@@ -12,6 +12,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal class CommittedUtteranceHandler(
     private val repo: StoryBookRepository,
@@ -21,49 +23,62 @@ internal class CommittedUtteranceHandler(
     private val refreshBookState: (String, (StudioUiState) -> StudioUiState) -> Unit,
     private val onSpeechLanded: (bookId: String, clauseIds: List<String>) -> Unit = { _, _ -> },
     private val onVoiceRevision: (bookId: String, clauseId: String, instruction: String) -> Unit = { _, _, _ -> },
+    private val onWholeBookVoiceEdit: (bookId: String, instruction: String) -> Unit = { _, _ -> },
 ) {
+    private val commitMutex = Mutex()
+
     fun handle(bookId: String, intent: MicIntent, committed: CommittedUtterance) {
         scope.launch(Dispatchers.IO) {
-            when (intent) {
-                is MicIntent.WriteAtCursor -> handleWriteAtCursor(bookId, committed)
-                is MicIntent.ReplaceClause -> {
-                    val res = dispatch(
-                        ToolId.RERECORD_CLAUSE_AUDIO,
-                        mapOf(
-                            "bookId" to bookId, "clauseId" to intent.clauseId, "text" to committed.text,
-                            "takeId" to committed.takeId, "takeFile" to committed.takeFile,
-                            "uttStartMs" to committed.uttStartMs, "uttEndMs" to committed.uttEndMs,
-                            "takeDurationMs" to committed.takeDurationMs,
-                        ),
-                    )
-                    if (res != null) {
-                        refreshBookState(bookId) { it.copy(selectedClauseId = null) }
-                        onSpeechLanded(bookId, listOf(intent.clauseId))
+            commitMutex.withLock {
+                when (intent) {
+                    is MicIntent.WriteAtCursor -> handleWriteAtCursor(bookId, committed)
+                    is MicIntent.ReplaceClause -> {
+                        val res = dispatch(
+                            ToolId.RERECORD_CLAUSE_AUDIO,
+                            mapOf(
+                                "bookId" to bookId, "clauseId" to intent.clauseId, "text" to committed.text,
+                                "takeId" to committed.takeId, "takeFile" to committed.takeFile,
+                                "uttStartMs" to committed.uttStartMs, "uttEndMs" to committed.uttEndMs,
+                                "takeDurationMs" to committed.takeDurationMs,
+                                "vadPauseMs" to committed.vadPauseMs,
+                            ),
+                        )
+                        if (res != null) {
+                            refreshBookState(bookId) { it.copy(selectedClauseId = null) }
+                            onSpeechLanded(bookId, listOf(intent.clauseId))
+                        }
                     }
-                }
-                is MicIntent.ReplaceWord -> {
-                    val res = dispatch(
-                        ToolId.REPLACE_SPAN,
-                        mapOf(
-                            "bookId" to bookId, "clauseId" to intent.clauseId,
-                            "startIndex" to intent.startIdx, "endIndex" to intent.endIdx,
-                            "replacement" to committed.text,
-                        ),
-                    )
-                    if (res != null) {
-                        refreshBookState(bookId) { it.copy(inspectedWord = null) }
-                        onSpeechLanded(bookId, listOf(intent.clauseId))
+                    is MicIntent.ReplaceWord -> {
+                        val res = dispatch(
+                            ToolId.REPLACE_SPAN,
+                            mapOf(
+                                "bookId" to bookId, "clauseId" to intent.clauseId,
+                                "startIndex" to intent.startIdx, "endIndex" to intent.endIdx,
+                                "replacement" to committed.text,
+                            ),
+                        )
+                        if (res != null) {
+                            refreshBookState(bookId) { it.copy(inspectedWord = null) }
+                            onSpeechLanded(bookId, listOf(intent.clauseId))
+                        }
                     }
-                }
-                is MicIntent.SpeakBookTitle -> {
-                    repo.updateBookTitleAndCover(bookId, newTitle = committed.text, titleTempWav = committed.takeFile)
-                    uiState.update { it.copy(books = repo.listBooks()) }
-                }
-                is MicIntent.VoiceRevision -> {
-                    runCatching { committed.takeFile.delete() }
-                    val instruction = committed.text.trim()
-                    if (instruction.isNotEmpty()) {
-                        onVoiceRevision(bookId, intent.clauseId, instruction)
+                    is MicIntent.SpeakBookTitle -> {
+                        repo.updateBookTitleAndCover(bookId, newTitle = committed.text, titleTempWav = committed.takeFile)
+                        uiState.update { it.copy(books = repo.listBooks()) }
+                    }
+                    is MicIntent.VoiceRevision -> {
+                        runCatching { committed.takeFile.delete() }
+                        val instruction = committed.text.trim()
+                        if (instruction.isNotEmpty()) {
+                            onVoiceRevision(bookId, intent.clauseId, instruction)
+                        }
+                    }
+                    is MicIntent.WholeBookAiEdit -> {
+                        runCatching { committed.takeFile.delete() }
+                        val instruction = committed.text.trim()
+                        if (instruction.isNotEmpty()) {
+                            onWholeBookVoiceEdit(bookId, instruction)
+                        }
                     }
                 }
             }
@@ -81,6 +96,7 @@ internal class CommittedUtteranceHandler(
                 "takeId" to committed.takeId, "takeFile" to committed.takeFile,
                 "uttStartMs" to committed.uttStartMs, "uttEndMs" to committed.uttEndMs,
                 "takeDurationMs" to committed.takeDurationMs,
+                "vadPauseMs" to committed.vadPauseMs,
             ),
         ) ?: return
         val updatedBook = res.book ?: return

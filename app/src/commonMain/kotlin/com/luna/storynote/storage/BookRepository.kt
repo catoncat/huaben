@@ -110,6 +110,7 @@ class StoryBookRepository(private val rootStorageDir: File) {
         forceParagraphBreak: Boolean = false,
         actionLabel: String = "写下新句子",
         toolName: String = "append_clause",
+        vadPauseMs: List<Long> = emptyList(),
     ): Pair<StoryBook, List<Clause>> = synchronized(lock) {
         val folder = resolveBookFolder(bookId) ?: throw IllegalStateException("找不到故事书")
         val book = readBookUnlocked(folder) ?: throw IllegalStateException("找不到故事书")
@@ -129,6 +130,7 @@ class StoryBookRepository(private val rootStorageDir: File) {
             uttStartMs = uttStartMs,
             uttEndMs = uttEndMs,
             clauseIdGenerator = { "c_${UUID.randomUUID().toString().replace("-", "").take(8)}" },
+            vadPauseMs = vadPauseMs,
             finalParagraphBreak = forceParagraphBreak,
         )
         if (insertedClauses.isEmpty()) {
@@ -207,6 +209,7 @@ class StoryBookRepository(private val rootStorageDir: File) {
         uttStartMs: Long,
         uttEndMs: Long,
         takeDurationMs: Long,
+        vadPauseMs: List<Long> = emptyList(),
     ): StoryBook? = synchronized(lock) {
         val folder = resolveBookFolder(bookId) ?: return null
         val book = readBookUnlocked(folder) ?: return null
@@ -238,6 +241,7 @@ class StoryBookRepository(private val rootStorageDir: File) {
                 uttStartMs = uttStartMs,
                 uttEndMs = uttEndMs,
                 clauseIdGenerator = { subIdx -> if (subIdx == 0) clauseId else "c_${UUID.randomUUID().toString().replace("-", "").take(8)}" },
+                vadPauseMs = vadPauseMs,
                 finalParagraphBreak = oldClause.paragraphBreakAfter,
             )
         } else {
@@ -506,6 +510,7 @@ class StoryBookRepository(private val rootStorageDir: File) {
         titleTempWav: File? = null,
         coverColorIndex: Int? = null,
         emblemIndex: Int? = null,
+        artStyleId: String? = null,
     ): StoryBook? = synchronized(lock) {
         val folder = resolveBookFolder(bookId) ?: return null
         val book = readBookUnlocked(folder) ?: return null
@@ -518,12 +523,15 @@ class StoryBookRepository(private val rootStorageDir: File) {
             }
             titleRel = "title.wav"
         }
-        val cleanTitle = newTitle?.trim()?.trim('。', '，', '！', '？', '《', '》', '“', '”')?.take(18)
+        val trimmedTitle = newTitle?.trim()?.trim('。', '，', '！', '？', '《', '》', '“', '”')
+        val maxTitleLen = if (trimmedTitle != null && StoryBookFormatter.isPredominantlyAscii(trimmedTitle)) 36 else 18
+        val cleanTitle = trimmedTitle?.take(maxTitleLen)?.trim()
         val updated = book.copy(
             title = if (!cleanTitle.isNullOrEmpty()) cleanTitle else book.title,
             titleAudioFileName = titleRel,
             coverColorIndex = coverColorIndex ?: book.coverColorIndex,
             emblemIndex = emblemIndex ?: book.emblemIndex,
+            artStyleId = artStyleId?.takeIf { it.isNotBlank() } ?: book.artStyleId,
             updatedAtMs = System.currentTimeMillis(),
         )
         saveBookUnlocked(updated)
@@ -536,20 +544,10 @@ class StoryBookRepository(private val rootStorageDir: File) {
     }
 
     fun listCollectedWords(): List<CollectedWordCard> = wordBox.listCollectedWords()
-
-    fun toggleCollectWord(
-        word: String,
-        pinyins: List<String>,
-        book: StoryBook,
-        clause: Clause,
-    ): Pair<List<CollectedWordCard>, Boolean> = wordBox.toggleCollectWord(word, pinyins, book, clause)
-
-    fun addWordBoxCard(
-        word: String,
-        pinyins: List<String>,
-        book: StoryBook,
-        clause: Clause,
-    ): Pair<List<CollectedWordCard>, Boolean> = wordBox.addCard(word, pinyins, book, clause)
+    fun toggleCollectWord(word: String, pinyins: List<String>, book: StoryBook, clause: Clause): Pair<List<CollectedWordCard>, Boolean> =
+        wordBox.toggleCollectWord(word, pinyins, book, clause)
+    fun addWordBoxCard(word: String, pinyins: List<String>, book: StoryBook, clause: Clause): Pair<List<CollectedWordCard>, Boolean> =
+        wordBox.addCard(word, pinyins, book, clause)
 
     private fun nextBookNumberUnlocked(): Int {
         val dirs = booksDir.listFiles() ?: return 1

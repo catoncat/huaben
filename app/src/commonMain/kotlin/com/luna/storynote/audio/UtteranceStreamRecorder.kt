@@ -1,12 +1,6 @@
 package com.luna.storynote.audio
 
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okio.ByteString
-import okio.ByteString.Companion.toByteString
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.ArrayDeque
@@ -19,6 +13,7 @@ data class CommittedUtterance(
     val text: String,
     val uttStartMs: Long,
     val uttEndMs: Long,
+    val vadPauseMs: List<Long> = emptyList(),
 )
 
 /**
@@ -156,40 +151,67 @@ class UtteranceStreamRecorder(
         w?.close()
     }
 
-    private fun flushUtteranceClip(recognizedText: String) {
-        val rawPcm: ByteArray
-        synchronized(lock) {
-            rawPcm = currentUtterancePcm.toByteArray()
-            currentUtterancePcm.reset()
-        }
-        val cleanText = recognizedText.trim()
-        if (cleanText.isEmpty() || !TranscriptUtils.hasSpeechChars(cleanText)) return
+    private fun flushUtteranceBatch(chunks: List<DrainedUtteranceChunk>, nextActiveDraft: String = "") {
+        val validChunks = chunks
+            .map { it.copy(text = it.text.trim()) }
+            .filter { it.text.isNotEmpty() && TranscriptUtils.hasSpeechChars(it.text) }
+        if (validChunks.isEmpty()) return
+        val validTexts = validChunks.map { it.text }
+        val retainTailMs = validChunks.last().retainTailMs
 
-        val trimmedPcm = TranscriptUtils.trimSilenceEdges(rawPcm)
+        val rawWindowPcm: ByteArray
+        synchronized(lock) {
+            val fullPcm = currentUtterancePcm.toByteArray()
+            currentUtterancePcm.reset()
+            val retainBytes = ((retainTailMs * FrontierProtocol.SAMPLE_RATE) / 1000L).toInt() * 2
+            val safeRetain = if (retainBytes > 0 && fullPcm.size > retainBytes * 3) {
+                retainBytes - (retainBytes % 2)
+            } else 0
+            if (safeRetain > 0) {
+                rawWindowPcm = fullPcm.copyOfRange(0, fullPcm.size - safeRetain)
+                currentUtterancePcm.write(fullPcm, fullPcm.size - safeRetain, safeRetain)
+            } else {
+                rawWindowPcm = fullPcm
+            }
+        }
+
+        val slices = TranscriptUtils.splitPcmForUtteranceBatch(rawWindowPcm, validTexts)
         val writer = synchronized(lock) {
             takeWriter ?: WavFileStreamWriter(takeFile).also { takeWriter = it }
         }
-        if (writer.dataBytes > 0L) {
-            writer.appendSilenceMs(220)
-        }
-        val uttStartMs = writer.durationMs
-        writer.appendPcm(trimmedPcm, trimmedPcm.size)
-        val uttEndMs = writer.durationMs
-        writer.syncHeader()
 
         hasProducedAnyText = true
-        latestDraftSnapshot = ""
-        onLiveDraft("", 0f)
-        onUtteranceCommitted(
-            CommittedUtterance(
-                takeId = takeId,
-                takeFile = takeFile,
-                takeDurationMs = uttEndMs,
-                text = cleanText,
-                uttStartMs = uttStartMs,
-                uttEndMs = uttEndMs,
-            ),
-        )
+        latestDraftSnapshot = nextActiveDraft
+        onLiveDraft(nextActiveDraft, if (nextActiveDraft.isNotEmpty()) latestRms else 0f)
+
+        for (idx in validTexts.indices) {
+            val cleanText = validTexts[idx]
+            val sliceRaw = slices.getOrElse(idx) { ByteArray(0) }
+            val expectedMinMs = (TranscriptUtils.spokenUnitCount(cleanText) * 110L).coerceIn(380L, 4500L)
+            val trimmedPcm = TranscriptUtils.trimSilenceEdges(sliceRaw, expectedMinMs = expectedMinMs)
+            val normalizedPcm = TranscriptUtils.normalizeQuietSpeech(trimmedPcm)
+            val localPauses = TranscriptUtils.detectPauseOffsetsMs(normalizedPcm)
+
+            if (writer.dataBytes > 0L) {
+                writer.appendSilenceMs(220)
+            }
+            val uttStartMs = writer.durationMs
+            writer.appendPcm(normalizedPcm, normalizedPcm.size)
+            val uttEndMs = writer.durationMs
+            writer.syncHeader()
+
+            onUtteranceCommitted(
+                CommittedUtterance(
+                    takeId = takeId,
+                    takeFile = takeFile,
+                    takeDurationMs = uttEndMs,
+                    text = cleanText,
+                    uttStartMs = uttStartMs,
+                    uttEndMs = uttEndMs,
+                    vadPauseMs = localPauses.map { uttStartMs + it },
+                ),
+            )
+        }
     }
 
     private fun emitThrottledError(key: String, message: String) {
@@ -203,7 +225,7 @@ class UtteranceStreamRecorder(
     }
 
     private fun runWorker() {
-        var activeSocket: LiveWsSession? = null
+        var activeSocket: DoubaoLiveWsSession? = null
         var sessionAudioSec = 0.0
         var silenceRunSec = 0.0
         var sentFrames = 0L
@@ -248,10 +270,12 @@ class UtteranceStreamRecorder(
                     activeSocket = openLiveWsSession(previousFailure = closedReason)
                     if (activeSocket == null) {
                         synchronized(lock) {
-                            if (latestDraftSnapshot.isEmpty() && currentUtterancePcm.size() > FrontierProtocol.SAMPLE_RATE * 2 * 6) {
+                            if (latestDraftSnapshot.isEmpty() && silenceRunSec >= 5.0 &&
+                                currentUtterancePcm.size() > FrontierProtocol.SAMPLE_RATE * 2 * 8
+                            ) {
                                 val tail = currentUtterancePcm.toByteArray()
                                 currentUtterancePcm.reset()
-                                val keep = FrontierProtocol.SAMPLE_RATE * 2 * 1
+                                val keep = FrontierProtocol.SAMPLE_RATE * 2 * 2
                                 currentUtterancePcm.write(tail, tail.size - keep, keep)
                             }
                             currentUtterancePcm.write(frame)
@@ -273,11 +297,18 @@ class UtteranceStreamRecorder(
                     silenceRunSec = 0.0
                 }
 
+                val silent = TranscriptUtils.isFrameSilent(frame, peakThreshold = 140)
+                val dur = frame.size.toDouble() / (FrontierProtocol.SAMPLE_RATE * 2.0)
+                sessionAudioSec += dur
+                silenceRunSec = if (silent) (silenceRunSec + dur) else 0.0
+
                 synchronized(lock) {
-                    if (latestDraftSnapshot.isEmpty() && currentUtterancePcm.size() > FrontierProtocol.SAMPLE_RATE * 2 * 6) {
+                    if (latestDraftSnapshot.isEmpty() && silenceRunSec >= 5.0 &&
+                        currentUtterancePcm.size() > FrontierProtocol.SAMPLE_RATE * 2 * 8
+                    ) {
                         val tail = currentUtterancePcm.toByteArray()
                         currentUtterancePcm.reset()
-                        val keep = FrontierProtocol.SAMPLE_RATE * 2 * 1
+                        val keep = FrontierProtocol.SAMPLE_RATE * 2 * 2
                         currentUtterancePcm.write(tail, tail.size - keep, keep)
                     }
                     currentUtterancePcm.write(frame)
@@ -296,14 +327,9 @@ class UtteranceStreamRecorder(
                     continue
                 }
 
-                val silent = TranscriptUtils.isFrameSilent(frame)
-                val dur = frame.size.toDouble() / (FrontierProtocol.SAMPLE_RATE * 2.0)
-                sessionAudioSec += dur
-                silenceRunSec = if (silent) (silenceRunSec + dur) else 0.0
-
-                while (true) {
-                    val committedTxt = activeSocket.pollCommittedUtterance() ?: break
-                    flushUtteranceClip(committedTxt)
+                val readyBatch = activeSocket.drainCommittedUtterances()
+                if (readyBatch.isNotEmpty()) {
+                    flushUtteranceBatch(readyBatch, nextActiveDraft = activeSocket.currentDraft())
                     if (singleUtteranceMode) {
                         stopping = true
                         activeSocket.finishAndDrain(1200L)
@@ -313,9 +339,22 @@ class UtteranceStreamRecorder(
                     }
                 }
 
-                if ((sessionAudioSec >= 115.0 && silenceRunSec >= 0.45) || sessionAudioSec >= 162.0) {
-                    val leftoverTxt = activeSocket.finishAndDrain(3500L)
-                    if (leftoverTxt.isNotEmpty()) flushUtteranceClip(leftoverTxt)
+                // 豆包流式 ASR 在单次会话连续说话 ~41 秒后会静默清零 index=0 缓存。
+                // 在自然停顿（>=10s 且停顿 >=0.50s，或 >=20s 且停顿 >=0.25s）以及 33s 硬上限前
+                // 主动收尾落盘并无缝重开会话，既让长讲述逐段实时落到书页上，又彻底避开 41s 丢字悬崖。
+                val hasDraft = activeSocket.currentDraft().isNotBlank()
+                val shouldProactiveRollover = !singleUtteranceMode && (
+                    (sessionAudioSec >= 10.0 && silenceRunSec >= 0.50 && hasDraft) ||
+                        (sessionAudioSec >= 20.0 && silenceRunSec >= 0.25 && hasDraft) ||
+                        sessionAudioSec >= 33.0
+                    )
+                if (shouldProactiveRollover) {
+                    val leftoverTxt = activeSocket.finishAndDrain(2500L)
+                    val tailBatch = buildList {
+                        addAll(activeSocket.drainCommittedUtterances())
+                        if (leftoverTxt.isNotEmpty()) add(DrainedUtteranceChunk(leftoverTxt))
+                    }
+                    if (tailBatch.isNotEmpty()) flushUtteranceBatch(tailBatch)
                     activeSocket.close()
                     activeSocket = null
                 }
@@ -323,12 +362,12 @@ class UtteranceStreamRecorder(
 
             if (activeSocket != null && !cancelled) {
                 val tailTxt = activeSocket.finishAndDrain(4500L)
-                while (true) {
-                    val c = activeSocket.pollCommittedUtterance() ?: break
-                    flushUtteranceClip(c)
+                val finalBatch = buildList {
+                    addAll(activeSocket.drainCommittedUtterances())
+                    if (tailTxt.isNotEmpty()) add(DrainedUtteranceChunk(tailTxt))
                 }
-                if (tailTxt.isNotEmpty()) {
-                    flushUtteranceClip(tailTxt)
+                if (finalBatch.isNotEmpty()) {
+                    flushUtteranceBatch(finalBatch)
                 }
             }
         } catch (e: Exception) {
@@ -339,14 +378,14 @@ class UtteranceStreamRecorder(
         }
     }
 
-    private fun openLiveWsSession(previousFailure: String? = null): LiveWsSession? {
+    private fun openLiveWsSession(previousFailure: String? = null): DoubaoLiveWsSession? {
         var lastReason: String? = previousFailure
         for (attempt in 0..1) {
             if (cancelled || stopping) return null
             try {
                 val creds = authRepo.resolve(forceRefresh = attempt > 0)
                 println("StoryNoteAsr: 尝试连接 attempt=$attempt host=${creds.wsUrl.substringAfter("://").substringBefore('/')}")
-                val s = LiveWsSession(creds, httpClient) { draft ->
+                val s = DoubaoLiveWsSession(creds, httpClient) { draft ->
                     latestDraftSnapshot = draft
                     if (draft.isNotBlank()) hasProducedAnyText = true
                     onLiveDraft(draft, latestRms)
@@ -367,199 +406,5 @@ class UtteranceStreamRecorder(
             emitThrottledError("asr_connect", lastReason ?: "无法连接语音服务，请检查网络")
         }
         return null
-    }
-
-    private class LiveWsSession(
-        private val creds: DoubaoCredentials,
-        private val httpClient: OkHttpClient,
-        private val onInterimChanged: (String) -> Unit,
-    ) {
-        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-        private val sLock = Object()
-        private val sessionId = UUID.randomUUID().toString().uppercase()
-        private var ws: WebSocket? = null
-        private var ready = false
-        var isClosed = false
-            private set
-
-        @Volatile
-        var lastFailureReason: String? = null
-            private set
-
-        @Volatile
-        var lastStatusCode: Long? = null
-            private set
-
-        @Volatile
-        var framesSent: Long = 0L
-            private set
-
-        private val committedQueue = ArrayDeque<String>()
-        private val finalizedIndices = HashSet<Int>()
-        private val partialByIndex = HashMap<Int, String>()
-
-        fun connect(timeoutMs: Long): Boolean {
-            val req = Request.Builder()
-                .url(creds.wsUrl)
-                .header("User-Agent", DoubaoCredentials.ANDROID_USER_AGENT)
-                .header("proto-version", "v2")
-                .header("x-custom-keepalive", "true")
-                .header("x-keepalive-interval", "3")
-                .header("x-keepalive-timeout", "3600")
-                .build()
-
-            ws = httpClient.newWebSocket(
-                req,
-                object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        webSocket.send(FrontierProtocol.buildPacket(creds.appKey, "StartTask", "", null, sessionId).toByteString())
-                        webSocket.send(
-                            FrontierProtocol.buildPacket(
-                                creds.appKey,
-                                "StartSession",
-                                FrontierProtocol.buildSessionConfig(),
-                                null,
-                                sessionId,
-                            ).toByteString(),
-                        )
-                    }
-
-                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                        val parsed = FrontierProtocol.parseResponse(bytes.toByteArray()) ?: return
-                        var draftToEmit: String? = null
-                        synchronized(sLock) {
-                            if (parsed.statusCode != 20_000_000L) {
-                                val detail = parsed.payloadJson?.let { p ->
-                                    p.optString("message", "").ifBlank { p.optString("err_msg", "") }
-                                }.orEmpty()
-                                println("StoryNoteAsr: 服务端返回异常 code=${parsed.statusCode} detail=$detail")
-                                val suffix = if (detail.isNotBlank()) ":$detail" else ""
-                                lastStatusCode = parsed.statusCode
-                                lastFailureReason = "语音识别服务异常 (code=${parsed.statusCode}$suffix)"
-                                isClosed = true
-                                sLock.notifyAll()
-                                return
-                            }
-                            when (parsed.event) {
-                                "SessionStarted" -> ready = true
-                                "SessionFinished", "TaskFinished" -> isClosed = true
-                            }
-                            val results = parsed.payloadJson?.optJSONArray("results")
-                            if (results != null) {
-                                for (i in 0 until results.length()) {
-                                    val item = results.optJSONObject(i) ?: continue
-                                    val txt = item.optString("text", "").trim()
-                                    if (txt.isEmpty() || !TranscriptUtils.hasSpeechChars(txt)) continue
-                                    val idx = if (item.has("index") && !item.isNull("index")) item.optInt("index", 0) else 0
-                                    if (idx in finalizedIndices) continue
-
-                                    val extra = item.optJSONObject("extra")
-                                    val nonStream = extra?.optBoolean("nonstream_result", false) == true
-                                    val isInterim = if (item.has("is_interim")) item.optBoolean("is_interim", true) else true
-                                    val vadFin = item.optBoolean("is_vad_finished", false)
-                                    val isTerm = nonStream || (!isInterim && vadFin)
-
-                                    if (isTerm) {
-                                        finalizedIndices.add(idx)
-                                        partialByIndex.remove(idx)
-                                        committedQueue.addLast(txt)
-                                        draftToEmit = composeActiveDraftUnlocked()
-                                    } else {
-                                        partialByIndex[idx] = txt
-                                        draftToEmit = composeActiveDraftUnlocked()
-                                    }
-                                }
-                            }
-                            sLock.notifyAll()
-                        }
-                        val emitVal = draftToEmit
-                        if (emitVal != null) onInterimChanged(emitVal)
-                    }
-
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        synchronized(sLock) {
-                            if (lastFailureReason == null && (!ready || code != 1000)) {
-                                val detail = if (reason.isNotBlank()) ":$reason" else ""
-                                lastFailureReason = "语音连接已关闭 (code=$code$detail)"
-                            }
-                            isClosed = true
-                            sLock.notifyAll()
-                        }
-                    }
-
-                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        synchronized(sLock) {
-                            val httpPart = response?.let { "HTTP ${it.code}" }
-                            val msgPart = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
-                            lastFailureReason = if (httpPart != null) {
-                                "语音识别连接失败 ($httpPart: $msgPart)"
-                            } else {
-                                "语音识别连接失败 ($msgPart)"
-                            }
-                            isClosed = true
-                            sLock.notifyAll()
-                        }
-                    }
-                },
-            )
-
-            val deadline = System.currentTimeMillis() + timeoutMs
-            synchronized(sLock) {
-                while (!ready && !isClosed) {
-                    val rem = deadline - System.currentTimeMillis()
-                    if (rem <= 0L) {
-                        if (lastFailureReason == null) lastFailureReason = "语音识别连接超时，请检查网络"
-                        return false
-                    }
-                    sLock.wait(rem)
-                }
-                return ready && !isClosed
-            }
-        }
-
-        private fun composeActiveDraftUnlocked(): String =
-            partialByIndex.entries.sortedBy { it.key }.joinToString("") { it.value }
-
-        fun sendPcmFrame(frame: ByteArray): Boolean {
-            val s = ws ?: return false
-            if (isClosed) return false
-            val meta = "{\"timestamp_ms\":${System.currentTimeMillis()}}"
-            val ok = s.send(FrontierProtocol.buildPacket("", "TaskRequest", meta, frame, sessionId).toByteString())
-            if (ok) framesSent++
-            return ok
-        }
-
-        fun pollCommittedUtterance(): String? = synchronized(sLock) {
-            if (committedQueue.isNotEmpty()) committedQueue.removeFirst() else null
-        }
-
-        fun finishAndDrain(timeoutMs: Long): String {
-            val s = ws
-            if (s != null && !isClosed) {
-                s.send(FrontierProtocol.buildPacket(creds.appKey, "FinishSession", "", null, sessionId).toByteString())
-                val deadline = System.currentTimeMillis() + timeoutMs
-                synchronized(sLock) {
-                    while (!isClosed) {
-                        val rem = deadline - System.currentTimeMillis()
-                        if (rem <= 0L) break
-                        sLock.wait(rem)
-                    }
-                }
-            }
-            return synchronized(sLock) {
-                val left = composeActiveDraftUnlocked()
-                partialByIndex.clear()
-                left
-            }
-        }
-
-        fun close() {
-            synchronized(sLock) {
-                isClosed = true
-                sLock.notifyAll()
-            }
-            ws?.close(1000, "bye")
-            ws = null
-        }
     }
 }

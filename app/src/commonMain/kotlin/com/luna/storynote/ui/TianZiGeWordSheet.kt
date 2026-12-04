@@ -116,6 +116,15 @@ fun TianZiGeWordOverlay(
     controller: BookStudioController,
     bookFont: FontFamily,
 ) {
+    if (inspection.span.isEnglish) {
+        EnglishWordCardOverlay(
+            inspection = inspection,
+            uiState = uiState,
+            controller = controller,
+            bookFont = bookFont,
+        )
+        return
+    }
     val pinyinFont = rememberPlatformPinyinFontFamily()
     val word = inspection.span.word
     val pinyins = inspection.span.pinyins

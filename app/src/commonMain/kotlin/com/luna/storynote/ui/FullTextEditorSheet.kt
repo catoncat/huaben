@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -26,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,14 +47,25 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.luna.storynote.ai.FullBookAiEditResult
 import com.luna.storynote.literacy.FullTextAudioAligner
 import com.luna.storynote.model.StoryBook
+import com.luna.storynote.ui.icons.IconRotateCcw
+import com.luna.storynote.ui.icons.IconSparkStar
 import com.luna.storynote.ui.motion.springPressScale
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun FullTextEditorSheet(
     book: StoryBook,
     bookFont: FontFamily,
+    isAiConfigured: Boolean = false,
+    onAiPolish: suspend (currentTitle: String, currentBody: String) -> FullBookAiEditResult = { _, _ ->
+        FullBookAiEditResult(applied = false, errorMessage = "AI 未配置")
+    },
+    onAiEditWithInstruction: suspend (currentTitle: String, currentBody: String, instruction: String) -> FullBookAiEditResult = { _, _, _ ->
+        FullBookAiEditResult(applied = false, errorMessage = "AI 未配置")
+    },
     onCancel: () -> Unit,
     onSave: (newTitle: String, newFullText: String) -> Unit,
 ) {
@@ -61,6 +74,55 @@ internal fun FullTextEditorSheet(
     }
     var titleDraft by remember(book.id, book.updatedAtMs) { mutableStateOf(book.title) }
     var bodyDraft by remember(book.id, book.updatedAtMs) { mutableStateOf(initialBody) }
+
+    val coroutineScope = rememberCoroutineScope()
+    var aiInstruction by remember(book.id) { mutableStateOf("") }
+    var isAiBusy by remember(book.id) { mutableStateOf(false) }
+    var aiFeedback by remember(book.id) { mutableStateOf<String?>(null) }
+    var aiError by remember(book.id) { mutableStateOf<String?>(null) }
+    var preAiBackup by remember(book.id) { mutableStateOf<Pair<String, String>?>(null) }
+
+    fun applyAiResult(result: FullBookAiEditResult, beforeTitle: String, beforeBody: String) {
+        if (result.applied && !result.body.isNullOrBlank()) {
+            preAiBackup = beforeTitle to beforeBody
+            result.title?.takeIf { it.isNotBlank() }?.let { titleDraft = it }
+            bodyDraft = result.body
+            aiFeedback = result.summary?.ifBlank { "已完成全书整理" } ?: "已完成全书整理"
+            aiError = null
+        } else {
+            aiError = result.errorMessage ?: "AI 整理未成功，请稍后重试"
+        }
+    }
+
+    fun runAiPolish() {
+        if (isAiBusy) return
+        val beforeTitle = titleDraft
+        val beforeBody = bodyDraft
+        isAiBusy = true
+        aiError = null
+        coroutineScope.launch {
+            val res = runCatching { onAiPolish(beforeTitle, beforeBody) }
+                .getOrElse { FullBookAiEditResult(applied = false, errorMessage = it.message ?: "AI 整理失败") }
+            isAiBusy = false
+            applyAiResult(res, beforeTitle, beforeBody)
+        }
+    }
+
+    fun runAiCustomInstruction() {
+        val clean = aiInstruction.trim()
+        if (isAiBusy || clean.isEmpty()) return
+        val beforeTitle = titleDraft
+        val beforeBody = bodyDraft
+        isAiBusy = true
+        aiError = null
+        coroutineScope.launch {
+            val res = runCatching { onAiEditWithInstruction(beforeTitle, beforeBody, clean) }
+                .getOrElse { FullBookAiEditResult(applied = false, errorMessage = it.message ?: "AI 编辑失败") }
+            isAiBusy = false
+            if (res.applied) aiInstruction = ""
+            applyAiResult(res, beforeTitle, beforeBody)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -109,7 +171,7 @@ internal fun FullTextEditorSheet(
                 }
 
                 Text(
-                    text = "全文校对",
+                    text = "全文校对与 AI 整理",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = InkPrimary,
@@ -125,7 +187,7 @@ internal fun FullTextEditorSheet(
                         .clip(CircleShape)
                         .testTag("full_text_save")
                         .semantics { contentDescription = "完成" }
-                        .springPressScale(pressedScale = 0.92f) {
+                        .springPressScale(pressedScale = 0.92f, enabled = !isAiBusy) {
                             onSave(titleDraft, bodyDraft)
                         },
                 ) {
@@ -141,6 +203,29 @@ internal fun FullTextEditorSheet(
 
             HorizontalDivider(color = BookRuleLine, thickness = 1.dp)
 
+            if (isAiConfigured) {
+                WholeBookAiEditBar(
+                    instruction = aiInstruction,
+                    onInstructionChange = { aiInstruction = it },
+                    isAiBusy = isAiBusy,
+                    aiFeedback = aiFeedback,
+                    aiError = aiError,
+                    canRevert = preAiBackup != null,
+                    onAutoPolish = { runAiPolish() },
+                    onSubmitInstruction = { runAiCustomInstruction() },
+                    onRevertAi = {
+                        preAiBackup?.let { (prevTitle, prevBody) ->
+                            titleDraft = prevTitle
+                            bodyDraft = prevBody
+                            preAiBackup = null
+                            aiFeedback = null
+                            aiError = null
+                        }
+                    },
+                )
+                HorizontalDivider(color = BookRuleLine, thickness = 1.dp)
+            }
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -149,7 +234,7 @@ internal fun FullTextEditorSheet(
             ) {
                 Column(
                     modifier = Modifier
-                        .widthIn(max = 680.dp)
+                        .widthIn(max = 720.dp)
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 24.dp, vertical = 22.dp),
@@ -227,6 +312,155 @@ internal fun FullTextEditorSheet(
                     )
 
                     Spacer(Modifier.height(40.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WholeBookAiEditBar(
+    instruction: String,
+    onInstructionChange: (String) -> Unit,
+    isAiBusy: Boolean,
+    aiFeedback: String?,
+    aiError: String?,
+    canRevert: Boolean,
+    onAutoPolish: () -> Unit,
+    onSubmitInstruction: () -> Unit,
+    onRevertAi: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(BookPaperWarm.copy(alpha = 0.45f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 720.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (isAiBusy) BookPaperWarm else JadeSoft,
+                    border = BorderStroke(1.dp, JadeInk.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .testTag("ai_polish_full_book")
+                        .semantics { contentDescription = "AI整理排版" }
+                        .springPressScale(pressedScale = 0.94f, enabled = !isAiBusy, onClick = onAutoPolish),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        IconSparkStar(color = JadeInk, size = 14.dp)
+                        Text(
+                            text = if (isAiBusy) "AI 整理中…" else "AI 整理排版",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = JadeInk,
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = BookPaper,
+                    border = BorderStroke(1.dp, BookOutline),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        BasicTextField(
+                            value = instruction,
+                            onValueChange = { onInstructionChange(it.replace("\n", " ")) },
+                            enabled = !isAiBusy,
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 13.5.sp, color = InkPrimary),
+                            cursorBrush = SolidColor(Vermilion),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("ai_edit_instruction_input")
+                                .semantics { contentDescription = "AI全书编辑指令" },
+                            decorationBox = { inner ->
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    if (instruction.isEmpty()) {
+                                        Text(
+                                            text = "告诉 AI 怎么改全书（如：合并英文碎句、给对话分段）",
+                                            fontSize = 12.5.sp,
+                                            color = InkSubtle.copy(alpha = 0.72f),
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    inner()
+                                }
+                            },
+                        )
+
+                        val canSend = !isAiBusy && instruction.isNotBlank()
+                        Surface(
+                            shape = CircleShape,
+                            color = if (canSend) InkPrimary else BookOutline.copy(alpha = 0.45f),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .testTag("ai_edit_instruction_submit")
+                                .semantics { contentDescription = "执行AI编辑" }
+                                .springPressScale(pressedScale = 0.92f, enabled = canSend, onClick = onSubmitInstruction),
+                        ) {
+                            Text(
+                                text = "执行",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (canSend) BookPaper else InkSubtle,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (aiFeedback != null || aiError != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = aiError ?: "$aiFeedback（点右上角「完成」保存）",
+                        fontSize = 12.sp,
+                        color = if (aiError != null) Vermilion else JadeInk,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (canRevert && aiError == null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(BookPaper)
+                                .testTag("ai_edit_revert")
+                                .springPressScale(pressedScale = 0.92f, onClick = onRevertAi)
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            IconRotateCcw(color = InkSecondary, size = 12.dp)
+                            Text("撤回 AI 修改", fontSize = 11.5.sp, color = InkSecondary, fontWeight = FontWeight.Medium)
+                        }
+                    }
                 }
             }
         }

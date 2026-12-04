@@ -145,6 +145,7 @@ class Tier4RealWorldScenariosTest {
             awaitUntil { ContractProbe.readBookJson(env.storageRoot, bookId).getJSONArray("clauses").getJSONObject(0).getString("text").contains("孔龙") }
             assertEquals(neighborSpanBefore, ContractProbe.readBookJson(env.storageRoot, bookId).getJSONArray("clauses").getJSONObject(1).getJSONObject("audio_span").toString())
 
+            s.tapTag("reader_chrome_toggle")
             s.tapTag("time_machine_button")
             val tm = s.renderFrames(10)
             assertTrue(tm.hasTag("time_machine_sheet"))
@@ -176,6 +177,8 @@ class Tier4RealWorldScenariosTest {
             s.renderFrames(8); s.tapTag("word_sheet_collect")
             awaitUntil { ContractProbe.readWordBoxJson(env.storageRoot).length() >= 2 }
 
+            c.dismissSelectionAndPopovers()
+            s.tapTag("reader_chrome_toggle")
             s.tapTag("back_button"); s.tapTag("word_box_button")
             val wb = s.renderFrames(12)
             assertTrue(wb.hasText("恐龙") && !wb.hasTag("word_box_theater_button"))
@@ -198,9 +201,10 @@ class Tier4RealWorldScenariosTest {
         assertTrue(migrated.has("clauses") && migrated.has("takes"))
         val ids = clauseIds(env, "v3_fox")
         HeadlessUiHarness.openSession(c, 390, 844).use { s ->
-            s.tapTag("clause_dot_${ids[1]}"); s.tapTag("edit_erase_button")
+            s.longPressTag("clause_row_${ids[1]}"); s.tapTag("edit_erase_button")
             awaitUntil { clauseIds(env, "v3_fox").size == 1 }
             assertTrue("Legacy WAV must survive TimeMachine GC", File(ContractProbe.bookDir(env.storageRoot, "v3_fox"), "clips/s_1.wav").isFile)
+            s.tapTag("reader_chrome_toggle")
             s.tapTag("time_machine_button")
             val tm = s.renderFrames(10)
             s.tapTag(tm.testTags.first { it.startsWith("time_machine_restore_") })
@@ -271,8 +275,12 @@ class Tier4RealWorldScenariosTest {
         ContractProbe.requireClass("VoiceRevisionAgent", "ai")
 
         HeadlessUiHarness.openSession(c, 390, 844).use { s ->
-            s.tapTag("clause_dot_$cid")
-            assertTrue(s.renderFrames(8).hasTag("edit_voice_revise_button"))
+            val chrome = s.tapTag("reader_chrome_toggle")
+            assertTrue("Top toolbar should show whole-book voice AI button", chrome.hasTag("whole_book_ai_button"))
+            val aiSheet = s.tapTag("whole_book_ai_button")
+            assertTrue("Voice-first AI sheet should open right over book", aiSheet.hasTag("whole_book_ai_sheet"))
+            assertTrue(aiSheet.hasTag("whole_book_ai_voice_button") && aiSheet.hasTag("whole_book_ai_one_tap_polish"))
+            s.tapTag("whole_book_ai_close")
             dispatchTool(c, "VOICE_REVISION", "REPLACE_SPAN", mapOf("bookId" to bookId, "clauseId" to cid, "startIndex" to 5, "endIndex" to 7, "replacement" to "金色"))
             awaitUntil { ContractProbe.readBookJson(env.storageRoot, bookId).getJSONArray("clauses").getJSONObject(0).getString("text") == "小恐龙拿着金色的泡泡机。" }
             assertTrue(s.renderFrames(10).hasText("金色的泡泡机"))
@@ -296,18 +304,27 @@ class Tier4RealWorldScenariosTest {
         val c = openedController(env, bookId)
 
         HeadlessUiHarness.openSession(c, 560, 900).use { s ->
-            s.tapTag("illustrate_page_button")
+            s.tapTag("reader_chrome_toggle")
+            val picker1 = s.tapTag("illustrate_page_button")
+            assertTrue("Style picker sheet should open", picker1.hasTag("illustration_style_sheet"))
+            s.tapTag("confirm_generate_illustration")
             awaitUntil { srv.capturedRequests.count { it.path == "/v1/images/generations" } >= 1 }
             c.setCurrentPage(1); s.renderFrames(6)
             s.tapTag("illustrate_page_button")
+            s.tapTag("confirm_generate_illustration")
             awaitUntil { srv.capturedRequests.count { it.path == "/v1/images/generations" } >= 2 }
             val prompts = srv.capturedRequests.filter { it.path == "/v1/images/generations" }.map { JSONObject(it.body).getString("prompt") }
             prompts.forEach { pr ->
                 assertTrue("Trait lock missing: $pr", pr.contains("黄色雨靴") && (pr.contains("水彩") || pr.contains("watercolor")))
                 assertTrue("Guardrail missing: $pr", pr.contains("no text") || pr.contains("无文字"))
             }
-            c.setCurrentPage(0); s.renderFrames(6); s.tapTag("illustrate_page_button")
+            c.setCurrentPage(0); s.renderFrames(6)
+            s.tapTag("illustrate_page_button")
+            s.tapTag("art_style_oil_pastel")
+            s.tapTag("confirm_generate_illustration")
             awaitUntil { ContractProbe.readBookJson(env.storageRoot, bookId).getJSONArray("illustrations").length() >= 3 }
+            val thirdPrompt = JSONObject(srv.capturedRequests.filter { it.path == "/v1/images/generations" }[2].body).getString("prompt")
+            assertTrue("Oil pastel style should be applied on 3rd illustration: $thirdPrompt", thirdPrompt.contains("oil pastel") || thirdPrompt.contains("蜡笔"))
             val illus = ContractProbe.readBookJson(env.storageRoot, bookId).getJSONArray("illustrations")
             val firstP0Id = (0 until illus.length()).map { illus.getJSONObject(it) }.first { it.getInt("page_index") == 0 }.getString("id")
             dispatchTool(c, "USER_DIRECT", "SELECT_PAGE_ILLUSTRATION", mapOf("bookId" to bookId, "pageIndex" to 0, "illustrationId" to firstP0Id))
@@ -328,9 +345,11 @@ class Tier4RealWorldScenariosTest {
         val beforeBook = File(ContractProbe.bookDir(env.storageRoot, bookId), "book.json").readText()
 
         HeadlessUiHarness.openSession(c, 390, 844).use { s ->
-            s.tapTag("spark_star_button")
+            c.triggerVoiceSpark()
             awaitUntil { env.spokenWords.any { it.contains("彩虹桥") } }
-            assertFalse("Voice Spark must have zero chat box UI", s.renderFrames(8).hasTag("chat_input"))
+            val sparked = s.renderFrames(10)
+            assertTrue("Spark pill should appear cleanly on canvas", sparked.hasTag("voice_spark_pill"))
+            assertFalse("Voice Spark must have zero chat box UI", sparked.hasTag("chat_input"))
         }
         assertTrue(srv.capturedRequests.any { it.path == "/v1/chat/completions" && it.body.contains("噗噗") })
         assertEquals(beforeBook, File(ContractProbe.bookDir(env.storageRoot, bookId), "book.json").readText())
@@ -350,7 +369,9 @@ class Tier4RealWorldScenariosTest {
         val port = HeadlessUiHarness.renderStudio(c, 560, 900)
         assertTrue(findIllustrationNode(port)!!.bounds.bottomDp <= port.boundsForTag("clause_row_$cid")!!.topDp + 20f)
         val land = HeadlessUiHarness.renderStudio(c, 900, 560)
-        assertTrue(findIllustrationNode(land)!!.bounds.centerX < land.boundsForTag("clause_row_$cid")!!.centerX)
+        val landArt = findIllustrationNode(land)!!
+        assertTrue("Continuous scroll reader places full-composition art above opening text", landArt.bounds.bottomDp <= land.boundsForTag("clause_row_$cid")!!.topDp + 20f)
+        assertFalse("Reader toolbar stays hidden on default full-screen book open", land.hasTag("read_along_button"))
 
         c.openBook(plainId)
         assertNull(findIllustrationNode(HeadlessUiHarness.renderStudio(c, 900, 560)))

@@ -1,6 +1,7 @@
 package com.luna.storynote.storage
 
 import com.luna.storynote.audio.WavAudioFiles
+import com.luna.storynote.literacy.StoryBookFormatter
 import com.luna.storynote.model.AiGatewayConfig
 import com.luna.storynote.model.AudioSpan
 import com.luna.storynote.model.AudioTake
@@ -8,6 +9,7 @@ import com.luna.storynote.model.BookBible
 import com.luna.storynote.model.BookIllustration
 import com.luna.storynote.model.Clause
 import com.luna.storynote.model.ClausePhraseSpan
+import com.luna.storynote.model.IllustrationStyle
 import com.luna.storynote.model.SoftAnnotation
 import com.luna.storynote.model.StoryBook
 import com.luna.storynote.model.TimeMachineSnapshot
@@ -308,6 +310,7 @@ internal object BookJsonCodec {
             .put("takes", JSONArray().apply { book.takes.forEach { put(encodeTake(it)) } })
             .put("illustrations", JSONArray().apply { book.illustrations.forEach { put(encodeIllustration(it)) } })
             .put("active_illustrations", encodeActiveIllustrations(book.activeIllustrationIds))
+            .put("art_style_id", book.artStyle.id)
             .put("created_at_ms", book.createdAtMs)
             .put("updated_at_ms", book.updatedAtMs)
 
@@ -344,6 +347,7 @@ internal object BookJsonCodec {
             createdAtMs = createdAt,
             updatedAtMs = updatedAt,
             bookDir = folder,
+            artStyleId = IllustrationStyle.fromId(obj.optString("art_style_id", "")).id,
         )
     }
 
@@ -386,7 +390,7 @@ internal object BookJsonCodec {
             appendLine()
             for (page in pages) {
                 for (para in page.paragraphs) {
-                    appendLine(para.clauses.joinToString("") { it.text })
+                    appendLine(StoryBookFormatter.joinClausesReadable(para.clauses.map { it.text }))
                     appendLine()
                 }
             }

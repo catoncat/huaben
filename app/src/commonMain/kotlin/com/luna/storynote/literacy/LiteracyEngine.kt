@@ -25,7 +25,10 @@ data class WordSpan(
     val startCharIndex: Int,
     val endCharIndex: Int,
     val pinyins: List<String>,
-)
+) {
+    val isEnglish: Boolean
+        get() = EnglishWordDictionary.isEnglishWord(word)
+}
 
 object LiteracyEngine {
     private val WHOLE_RECOGNITION_BASE = setOf(
@@ -148,7 +151,10 @@ object LiteracyEngine {
         contextualPhrases: List<ClausePhraseSpan> = emptyList(),
     ): WordSpan? {
         if (clickedCharIndex !in sentence.indices) return null
-        if (!StoryBookFormatter.isCjk(sentence[clickedCharIndex])) return null
+        val clicked = sentence[clickedCharIndex]
+        if (!StoryBookFormatter.isCjk(clicked)) {
+            return findEnglishWordAt(sentence, clickedCharIndex)
+        }
 
         val cells = PinyinAnnotator.annotateToCells(sentence)
         val charPinyins = Array(sentence.length) { "" }
@@ -190,6 +196,35 @@ object LiteracyEngine {
 
         val ch = sentence[clickedCharIndex].toString()
         return WordSpan(ch, clickedCharIndex, clickedCharIndex + 1, listOf(charPinyins[clickedCharIndex]))
+    }
+
+    private fun findEnglishWordAt(sentence: String, clickedCharIndex: Int): WordSpan? {
+        fun isAsciiLetter(c: Char): Boolean = (c in 'a'..'z') || (c in 'A'..'Z')
+        fun isWordPart(idx: Int): Boolean {
+            val c = sentence[idx]
+            if (isAsciiLetter(c)) return true
+            if (c == '\'' || c == '\u2019' || c == '-') {
+                return idx > 0 && idx + 1 < sentence.length &&
+                    isAsciiLetter(sentence[idx - 1]) && isAsciiLetter(sentence[idx + 1])
+            }
+            return false
+        }
+        if (!isWordPart(clickedCharIndex)) return null
+        var start = clickedCharIndex
+        while (start > 0 && isWordPart(start - 1)) start--
+        var end = clickedCharIndex + 1
+        while (end < sentence.length && isWordPart(end)) end++
+        val word = sentence.substring(start, end)
+        if (!EnglishWordDictionary.isEnglishWord(word)) return null
+        val entry = EnglishWordDictionary.lookup(word)
+        val badge = entry?.ipa?.takeIf { it.isNotBlank() }
+            ?: EnglishWordDictionary.splitSyllables(word).joinToString(" · ")
+        return WordSpan(
+            word = word,
+            startCharIndex = start,
+            endCharIndex = end,
+            pinyins = listOf(badge),
+        )
     }
 
     fun suggestHomophones(word: String, pinyins: List<String>): List<String> {

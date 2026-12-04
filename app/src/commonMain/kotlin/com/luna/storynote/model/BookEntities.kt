@@ -55,11 +55,8 @@ data class StoryParagraphGroup(
 }
 
 /**
- * 单页排版参数：一行放几个字、一页放几行。默认值是手机竖屏的保守估计，
- * 阅读界面会按真实字体度量覆写，让平板/横向窗口把版面用满。
- *
- * 分页按「行」计算：每段占 ceil(字数 / 每行字数) 行，装不下就换页，
- * 所以页面不会溢出成滚动，也不会像固定字数那样浪费空间。
+ * 逻辑场景分段参数（用于确定性地把长故事划分为配图场景节 `pageIndex = 0, 1, 2...`，
+ * 保证横竖屏切换或续写时既有插图挂载位置稳定）。阅读界面本身采用全屏连续纵向滚动，不再做视觉硬分页。
  */
 object BookPageLayout {
     @Volatile
@@ -68,7 +65,7 @@ object BookPageLayout {
     @Volatile
     var linesPerPage: Int = 4
 
-    /** 首页要给标题、书名拼音留位置，按少放几行处理。 */
+    /** 首页场景预留开头标题权重，保证第 1 节节奏紧凑。 */
     @Volatile
     var firstPageLinePenalty: Int = 2
 }
@@ -128,7 +125,11 @@ data class StoryBook(
     val createdAtMs: Long,
     val updatedAtMs: Long,
     val bookDir: File,
+    val artStyleId: String = IllustrationStyle.WATERCOLOR.id,
 ) {
+    val artStyle: IllustrationStyle
+        get() = IllustrationStyle.fromId(artStyleId)
+
     val sentences: List<Clause>
         get() = clauses
 
@@ -184,106 +185,10 @@ data class StoryBook(
     }
 
     /**
-     * Deterministically groups `clauses` into breathable Grade-1 short paragraphs,
-     * then paginates them into real book pages.
-     *
-     * 每页容量来自 [BookPageLayout]：默认值是手机竖屏的保守估计，
-     * 阅读界面会按当次实际可用的宽高覆写，让平板/桌面窗口把版面用满。
+     * Deterministically groups `clauses` into breathable Grade-1 short paragraphs and
+     * logical illustrated scenes (`pageIndex = 0, 1, 2...`).
      */
-    fun paginate(): List<BookPage> {
-        if (clauses.isEmpty()) {
-            return listOf(BookPage(pageIndex = 0, paragraphs = emptyList()))
-        }
-
-        val paragraphs = mutableListOf<StoryParagraphGroup>()
-        val curPara = mutableListOf<Clause>()
-        var curParaChars = 0
-
-        for (c in clauses) {
-            val prevEndedSentence = curPara.lastOrNull()?.let { endsWithSentencePunct(it.text) } == true
-            val startsTransition = PARAGRAPH_TRANSITIONS.any { c.text.trimStart('“', ' ').startsWith(it) }
-            if (curPara.isNotEmpty() && prevEndedSentence && startsTransition && curParaChars >= 16) {
-                paragraphs.add(StoryParagraphGroup(curPara.toList()))
-                curPara.clear()
-                curParaChars = 0
-            }
-
-            curPara.add(c)
-            curParaChars += c.text.length
-
-            val curEndedSentence = endsWithSentencePunct(c.text)
-            val shouldBreakPara = (c.paragraphBreakAfter && curEndedSentence) ||
-                (curEndedSentence && curParaChars >= 24) ||
-                curParaChars >= 90
-            if (shouldBreakPara) {
-                paragraphs.add(StoryParagraphGroup(curPara.toList()))
-                curPara.clear()
-                curParaChars = 0
-            }
-        }
-        if (curPara.isNotEmpty()) {
-            paragraphs.add(StoryParagraphGroup(curPara.toList()))
-        }
-
-        val pages = mutableListOf<BookPage>()
-        val curPageParas = mutableListOf<StoryParagraphGroup>()
-        var curPageLines = 0
-        val charsPerLine = BookPageLayout.charsPerLine.coerceAtLeast(4)
-
-        fun lineLimit(isFirstPage: Boolean): Int =
-            (BookPageLayout.linesPerPage - if (isFirstPage) BookPageLayout.firstPageLinePenalty else 0)
-                .coerceAtLeast(1)
-
-        fun flushPage() {
-            if (curPageParas.isEmpty()) return
-            pages.add(BookPage(pageIndex = pages.size, paragraphs = curPageParas.toList()))
-            curPageParas.clear()
-            curPageLines = 0
-        }
-
-        // 段落可以跨页切断：一页还剩几行，就尽量从当前段里取几句填进去，
-        // 剩下的另起一页。这样纸面不会被「整段换页」浪费掉半页。
-        for (para in paragraphs) {
-            var remaining = para.clauses
-            while (remaining.isNotEmpty()) {
-                val limit = lineLimit(pages.isEmpty())
-                val available = limit - curPageLines
-                if (available <= 0) {
-                    flushPage()
-                    continue
-                }
-                var take = 0
-                var takenChars = 0
-                var takenLines = 0
-                for (clause in remaining) {
-                    val candidateChars = takenChars + clause.text.length
-                    val candidateLines = ceilDiv(candidateChars, charsPerLine)
-                    if (candidateLines > available) break
-                    takenChars = candidateChars
-                    takenLines = candidateLines
-                    take += 1
-                }
-                if (take == 0) {
-                    // 这句比整页还长（或当前页已满）：先翻页，实在放不下就独占一页
-                    if (curPageParas.isNotEmpty()) {
-                        flushPage()
-                        continue
-                    }
-                    take = 1
-                    takenLines = ceilDiv(remaining.first().text.length, charsPerLine)
-                }
-                curPageParas.add(StoryParagraphGroup(remaining.take(take)))
-                curPageLines += takenLines
-                remaining = remaining.drop(take)
-                if (remaining.isNotEmpty()) flushPage()
-            }
-        }
-        flushPage()
-        if (pages.isEmpty()) pages.add(BookPage(pageIndex = 0, paragraphs = emptyList()))
-        return pages
-    }
-
-    private fun ceilDiv(a: Int, b: Int): Int = (a + b - 1) / b
+    fun paginate(): List<BookPage> = BookPaginator.paginate(this)
 
     fun pageIndexOfClause(clauseId: String?): Int {
         if (clauseId == null) return (paginate().size - 1).coerceAtLeast(0)
@@ -293,27 +198,6 @@ data class StoryBook(
     }
 
     fun pageIndexOfSentence(sentenceId: String?): Int = pageIndexOfClause(sentenceId)
-
-    companion object {
-        private val SENTENCE_END_PUNCT = setOf('。', '！', '？', '…', '”', '’')
-        private val COMMA_OR_PAUSE_PUNCT = setOf('，', '、', '；', '：', ',')
-        private val PARAGRAPH_TRANSITIONS = listOf(
-            "从前", "有一天", "突然", "忽然", "这时候", "第二天", "后来", "过了一会儿", "最后", "终于", "原来",
-        )
-
-        private fun endsWithSentencePunct(text: String): Boolean {
-            val trimmed = text.trimEnd()
-            if (trimmed.isEmpty()) return false
-            val last = trimmed.last()
-            if (last in COMMA_OR_PAUSE_PUNCT) return false
-            if (last == '”' || last == '’') {
-                val prev = trimmed.getOrNull(trimmed.length - 2)
-                if (prev != null && prev in COMMA_OR_PAUSE_PUNCT) return false
-                return true
-            }
-            return last in SENTENCE_END_PUNCT
-        }
-    }
 }
 
 data class CollectedWordCard(

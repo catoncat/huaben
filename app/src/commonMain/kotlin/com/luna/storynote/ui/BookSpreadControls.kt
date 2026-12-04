@@ -58,140 +58,116 @@ internal fun ReaderActionPill(
     isAiConfigured: Boolean,
     isIllustratingThisPage: Boolean,
     isIllustratingAnyPage: Boolean,
-    isVoiceSparkSpeaking: Boolean,
+    isWholeBookAiEditing: Boolean = false,
     onToggleReadAlong: () -> Unit,
     onIllustratePage: () -> Unit,
-    onTriggerSpark: () -> Unit,
+    onOpenWholeBookAi: () -> Unit = {},
     onOpenTimeMachine: () -> Unit,
     onOpenFullTextEditor: () -> Unit = {},
     compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    // 极简 4 键主胶囊：朗读 · 配图 · AI改书 · 历史（无多余铅笔/灵感堆叠）
+    Surface(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        shape = CircleShape,
+        color = BookPaperWarm.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, BookOutline),
+        shadowElevation = 2.dp,
     ) {
-        // Primary child-facing capsule: only instant single-tap actions
-        Surface(
-            shape = CircleShape,
-            color = BookPaperWarm.copy(alpha = 0.96f),
-            border = BorderStroke(1.dp, BookOutline),
-            shadowElevation = 2.dp,
+        Row(
+            modifier = Modifier.padding(horizontal = if (compact) 4.dp else 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = if (compact) 4.dp else 6.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            LabelledCapsuleButton(
+                label = if (isFullBookPlaying) "暂停" else "朗读",
+                labelColor = when {
+                    isFullBookPlaying -> Vermilion
+                    hasContent -> InkPrimary
+                    else -> InkSubtle
+                },
+                containerColor = if (isFullBookPlaying) HighlightSun else Color.Transparent,
+                enabled = hasContent,
+                compact = compact,
+                onClick = onToggleReadAlong,
+                modifier = Modifier
+                    .testTag("read_along_button")
+                    .semantics { contentDescription = "朗读" },
             ) {
-                LabelledCapsuleButton(
-                    label = if (isFullBookPlaying) "暂停" else "朗读",
-                    labelColor = when {
-                        isFullBookPlaying -> Vermilion
-                        hasContent -> InkPrimary
-                        else -> InkSubtle
-                    },
-                    containerColor = if (isFullBookPlaying) HighlightSun else Color.Transparent,
-                    enabled = hasContent,
-                    compact = compact,
-                    onClick = onToggleReadAlong,
-                    modifier = Modifier
-                        .testTag("read_along_button")
-                        .semantics { contentDescription = "朗读" },
-                ) {
-                    if (isFullBookPlaying) {
-                        IconPauseAudio(color = Vermilion, size = 14.dp)
-                    } else {
-                        IconPlayAudio(
-                            color = if (hasContent) InkPrimary else InkSubtle.copy(alpha = 0.45f),
-                            size = 14.dp,
-                        )
-                    }
+                if (isFullBookPlaying) {
+                    IconPauseAudio(color = Vermilion, size = 14.dp)
+                } else {
+                    IconPlayAudio(
+                        color = if (hasContent) InkPrimary else InkSubtle.copy(alpha = 0.45f),
+                        size = 14.dp,
+                    )
                 }
+            }
 
-                if (isAiConfigured) {
-                    PillDivider()
-                    LabelledCapsuleButton(
-                        label = "配图",
-                        labelColor = if (isIllustratingThisPage) Vermilion else if (isIllustratingAnyPage) InkSubtle else InkPrimary,
-                        containerColor = if (isIllustratingThisPage) HighlightSun else Color.Transparent,
-                        enabled = !isIllustratingAnyPage,
-                        compact = compact,
-                        onClick = onIllustratePage,
-                        modifier = Modifier
-                            .testTag("illustrate_page_button")
-                            .semantics { contentDescription = "配图" },
-                    ) {
-                        IconIllustratePage(
-                            color = if (isIllustratingThisPage) Vermilion else if (isIllustratingAnyPage) InkSubtle else InkPrimary,
-                            size = 14.dp,
-                        )
-                    }
-
-                    PillDivider()
-                    LabelledCapsuleButton(
-                        label = "灵感",
-                        labelColor = JadeInk,
-                        containerColor = if (isVoiceSparkSpeaking) JadeSoft else Color.Transparent,
-                        enabled = !isVoiceSparkSpeaking,
-                        compact = compact,
-                        onClick = onTriggerSpark,
-                        modifier = Modifier
-                            .testTag("spark_star_button")
-                            .semantics { contentDescription = "灵感" },
-                    ) {
-                        IconSparkStar(color = JadeInk, size = 14.dp)
-                    }
+            if (isAiConfigured) {
+                PillDivider()
+                LabelledCapsuleButton(
+                    label = "配图",
+                    labelColor = if (isIllustratingThisPage) Vermilion else if (isIllustratingAnyPage) InkSubtle else InkPrimary,
+                    containerColor = if (isIllustratingThisPage) HighlightSun else Color.Transparent,
+                    enabled = !isIllustratingAnyPage,
+                    compact = compact,
+                    onClick = onIllustratePage,
+                    modifier = Modifier
+                        .testTag("illustrate_page_button")
+                        .semantics { contentDescription = "配图" },
+                ) {
+                    IconIllustratePage(
+                        color = if (isIllustratingThisPage) Vermilion else if (isIllustratingAnyPage) InkSubtle else InkPrimary,
+                        size = 14.dp,
+                    )
                 }
 
                 PillDivider()
                 LabelledCapsuleButton(
-                    label = "历史",
+                    label = if (isWholeBookAiEditing) "整理中" else "AI改书",
+                    labelColor = if (isWholeBookAiEditing) Vermilion else InkPrimary,
+                    containerColor = if (isWholeBookAiEditing) HighlightSun else Color.Transparent,
+                    enabled = hasContent && !isWholeBookAiEditing,
+                    compact = compact,
+                    onClick = onOpenWholeBookAi,
+                    modifier = Modifier
+                        .testTag("whole_book_ai_button")
+                        .semantics { contentDescription = "AI改书" },
+                ) {
+                    IconVoiceRevise(
+                        color = if (isWholeBookAiEditing) Vermilion else if (hasContent) Vermilion.copy(alpha = 0.85f) else InkSubtle.copy(alpha = 0.45f),
+                        size = 14.dp,
+                    )
+                }
+            } else {
+                PillDivider()
+                LabelledCapsuleButton(
+                    label = "改字",
                     labelColor = InkPrimary,
                     compact = compact,
-                    onClick = onOpenTimeMachine,
+                    onClick = onOpenFullTextEditor,
                     modifier = Modifier
-                        .testTag("time_machine_button")
-                        .semantics { contentDescription = "历史" },
+                        .testTag("proofread_button")
+                        .semantics { contentDescription = "改字" },
                 ) {
-                    IconTimeMachine(color = InkPrimary, size = 14.dp)
+                    IconPenLine(color = InkPrimary, size = 14.dp)
                 }
             }
-        }
 
-        // Parent-only long-press proofread entry, separated & visually quiet so children don't mistake it for a drawing button
-        ParentProofreadButton(
-            compact = compact,
-            onLongClick = onOpenFullTextEditor,
-            modifier = Modifier
-                .testTag("proofread_button")
-                .semantics { contentDescription = "校对" },
-        )
-    }
-}
-
-@Composable
-private fun ParentProofreadButton(
-    compact: Boolean,
-    onLongClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier
-            .size(if (compact) 32.dp else 34.dp)
-            .clip(CircleShape)
-            .springCombinedPressScale(
-                pressedScale = 0.90f,
-                onClick = {},
-                onLongClick = onLongClick,
-            ),
-        shape = CircleShape,
-        color = BookPaperWarm.copy(alpha = 0.62f),
-        border = BorderStroke(1.dp, BookOutline.copy(alpha = 0.58f)),
-        shadowElevation = 0.dp,
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            IconPenLine(color = InkSubtle.copy(alpha = 0.85f), size = 14.dp)
+            PillDivider()
+            LabelledCapsuleButton(
+                label = "历史",
+                labelColor = InkPrimary,
+                compact = compact,
+                onClick = onOpenTimeMachine,
+                modifier = Modifier
+                    .testTag("time_machine_button")
+                    .semantics { contentDescription = "历史" },
+            ) {
+                IconTimeMachine(color = InkPrimary, size = 14.dp)
+            }
         }
     }
 }
@@ -199,14 +175,11 @@ private fun ParentProofreadButton(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FloatingSentenceEditCapsule(
-    showVoiceRevise: Boolean,
     isPlayingThisClause: Boolean = false,
     onPlayClause: () -> Unit = {},
     onRespeak: () -> Unit,
     onInsertAfter: () -> Unit,
-    onTimeMachine: () -> Unit,
     onErase: () -> Unit,
-    onVoiceRevise: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     Surface(
@@ -216,14 +189,13 @@ internal fun FloatingSentenceEditCapsule(
         shadowElevation = 10.dp,
         modifier = Modifier
             .padding(horizontal = 12.dp)
-            .widthIn(max = 540.dp),
+            .widthIn(max = 440.dp),
     ) {
         FlowRow(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
         ) {
-            // Tier 1: Core high-frequency actions (Play / Respeak) with crisp contrast
             LabelledCapsuleButton(
                 label = "播放",
                 labelColor = if (isPlayingThisClause) Vermilion else InkPrimary,
@@ -254,13 +226,8 @@ internal fun FloatingSentenceEditCapsule(
                 IconRespeakWave(color = InkPrimary, size = 15.dp)
             }
 
-            Box(modifier = Modifier.align(Alignment.CenterVertically).padding(horizontal = 1.dp)) {
-                PillDivider()
-            }
-
-            // Tier 2: Secondary editing tools (quieter fill so primary actions stand out)
             LabelledCapsuleButton(
-                label = "插句",
+                label = "插一句",
                 labelColor = JadeInk,
                 containerColor = Color.Transparent,
                 onClick = onInsertAfter,
@@ -271,37 +238,6 @@ internal fun FloatingSentenceEditCapsule(
                 IconInsertSentence(color = JadeInk, size = 15.dp)
             }
 
-            if (showVoiceRevise) {
-                LabelledCapsuleButton(
-                    label = "AI调整",
-                    labelColor = InkSecondary,
-                    containerColor = Color.Transparent,
-                    onClick = onVoiceRevise,
-                    modifier = Modifier
-                        .testTag("edit_voice_revise_button")
-                        .semantics { contentDescription = "AI调整" },
-                ) {
-                    IconVoiceRevise(color = Vermilion.copy(alpha = 0.82f), size = 15.dp)
-                }
-            }
-
-            LabelledCapsuleButton(
-                label = "历史",
-                labelColor = InkSecondary,
-                containerColor = Color.Transparent,
-                onClick = onTimeMachine,
-                modifier = Modifier
-                    .testTag("edit_time_machine_button")
-                    .semantics { contentDescription = "本句历史" },
-            ) {
-                IconTimeMachine(color = InkSecondary, size = 15.dp)
-            }
-
-            Box(modifier = Modifier.align(Alignment.CenterVertically).padding(horizontal = 1.dp)) {
-                PillDivider()
-            }
-
-            // Tier 3: Isolated destructive action (Erase) clearly separated from neutral buttons
             LabelledCapsuleButton(
                 label = "删",
                 labelColor = Vermilion,

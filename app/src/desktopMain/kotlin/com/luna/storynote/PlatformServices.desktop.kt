@@ -44,6 +44,15 @@ actual fun decodeFileToImageBitmap(file: File): ImageBitmap? {
     }
 }
 
+actual fun decodeBytesToImageBitmap(bytes: ByteArray): ImageBitmap? {
+    if (bytes.isEmpty()) return null
+    return try {
+        SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
+    } catch (_: Throwable) {
+        null
+    }
+}
+
 fun loadDesktopBookFontFamily(): FontFamily {
     for (path in listOf("/System/Library/Fonts/Supplemental/Songti.ttc", "/System/Library/Fonts/PingFang.ttc")) {
         val f = File(path)

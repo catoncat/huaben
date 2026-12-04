@@ -1,5 +1,6 @@
 package com.luna.storynote.model
 
+import com.luna.storynote.literacy.EnglishDictEntry
 import com.luna.storynote.literacy.WordSpan
 import com.luna.storynote.update.AppUpdateConfig
 import com.luna.storynote.update.AppUpdateState
@@ -67,7 +68,14 @@ sealed interface MicIntent {
     data class ReplaceWord(val clauseId: String, val startIdx: Int, val endIdx: Int) : MicIntent
     data object SpeakBookTitle : MicIntent
     data class VoiceRevision(val clauseId: String) : MicIntent
+    data object WholeBookAiEdit : MicIntent
 }
+
+data class AiEditUndoBanner(
+    val bookId: String,
+    val snapshotId: String,
+    val summary: String,
+)
 
 data class ActiveWordInspection(
     val clauseId: String,
@@ -77,6 +85,8 @@ data class ActiveWordInspection(
     val initialCharIndexInWord: Int = 0,
     val softAnnotationOffsetInWord: Int? = null,
     val softAnnotationLength: Int = 0,
+    val englishEntry: EnglishDictEntry? = null,
+    val isLookingUpEnglish: Boolean = false,
 )
 
 data class UndoDeletedClause(
@@ -115,6 +125,8 @@ data class StudioUiState(
     val isFullTextEditorOpen: Boolean = false,
     val illustratingPageIndex: Int? = null,
     val isVoiceRevising: Boolean = false,
+    val isWholeBookAiEditing: Boolean = false,
+    val aiEditUndoBanner: AiEditUndoBanner? = null,
     val isVoiceSparkSpeaking: Boolean = false,
     val activeSparkQuestion: String? = null,
     val lastMotionEvent: UiMotionEvent = UiMotionEvent.None,

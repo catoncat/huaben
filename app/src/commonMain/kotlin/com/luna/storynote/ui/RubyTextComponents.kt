@@ -6,8 +6,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,15 +48,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.luna.storynote.literacy.JiebaWordSegmenter
+import com.luna.storynote.literacy.EnglishWordDictionary
 import com.luna.storynote.literacy.RubyCharCell
 import com.luna.storynote.literacy.RubyCluster
 import com.luna.storynote.literacy.RubyClusterer
+import com.luna.storynote.literacy.StoryBookFormatter
 import com.luna.storynote.literacy.WordSpan
 import com.luna.storynote.model.Clause
 import com.luna.storynote.model.ClausePhraseSpan
 import com.luna.storynote.model.StoryParagraphGroup
-import com.luna.storynote.ui.icons.SentenceAcousticDot
 import com.luna.storynote.ui.motion.clauseLandedSettle
 import com.luna.storynote.ui.motion.clauseRevisedHighlight
 
@@ -85,65 +87,8 @@ internal fun groupClustersByWord(
     clusters: List<RubyCluster>,
     contextualPhrases: List<ClausePhraseSpan> = emptyList(),
     maxGroupClusters: Int = 4,
-): List<List<RubyCluster>> {
-    if (clusters.isEmpty()) return emptyList()
-    if (text.isEmpty()) return clusters.map { listOf(it) }
-
-    val lockedRanges = mutableListOf<IntRange>()
-    contextualPhrases
-        .filter {
-            it.startOffset in text.indices && it.endOffset in (it.startOffset + 1)..text.length &&
-                it.endOffset - it.startOffset >= 2 && text.substring(it.startOffset, it.endOffset) == it.word
-        }
-        .sortedWith(compareBy<ClausePhraseSpan> { it.startOffset }.thenByDescending { it.endOffset - it.startOffset })
-        .forEach { span ->
-            val candidate = span.startOffset until span.endOffset
-            if (lockedRanges.none { it.first <= candidate.last && candidate.first <= it.last }) lockedRanges.add(candidate)
-        }
-
-    val jiebaTokens = JiebaWordSegmenter.segment(text)
-    val wordRanges = mutableListOf<IntRange>()
-    var pos = 0
-    while (pos < text.length) {
-        val locked = lockedRanges.firstOrNull { it.first == pos }
-        if (locked != null) {
-            wordRanges.add(locked); pos = locked.last + 1; continue
-        }
-        val nextLockedStart = lockedRanges.firstOrNull { it.first > pos }?.first ?: text.length
-        val bestJieba = jiebaTokens
-            .filter { it.startOffset == pos && it.endOffset > pos && it.endOffset <= nextLockedStart }
-            .maxByOrNull { it.endOffset }
-        val end = bestJieba?.endOffset?.coerceIn(pos + 1, nextLockedStart) ?: (pos + 1)
-        wordRanges.add(pos until end)
-        pos = end
-    }
-
-    val groups = mutableListOf<List<RubyCluster>>()
-    var clusterIdx = 0
-    for (range in wordRanges) {
-        val bucket = mutableListOf<RubyCluster>()
-        while (clusterIdx < clusters.size) {
-            val anchorIdx = clusterAnchorIndex(clusters[clusterIdx]) ?: break
-            when {
-                anchorIdx in range -> { bucket.add(clusters[clusterIdx]); clusterIdx++ }
-                anchorIdx < range.first -> { groups.add(listOf(clusters[clusterIdx])); clusterIdx++ }
-                else -> break
-            }
-        }
-        if (bucket.isNotEmpty()) {
-            if (bucket.size > maxGroupClusters) bucket.forEach { groups.add(listOf(it)) } else groups.add(bucket)
-        }
-    }
-    while (clusterIdx < clusters.size) {
-        groups.add(listOf(clusters[clusterIdx]))
-        clusterIdx++
-    }
-    return groups
-}
-
-private fun clusterAnchorIndex(cluster: RubyCluster): Int? =
-    cluster.cells.firstOrNull { it.isHanzi }?.startIndexInSentence
-        ?: cluster.cells.firstOrNull()?.startIndexInSentence
+): List<List<RubyCluster>> =
+    RubyClusterer.groupClustersByWord(text, clusters, contextualPhrases, maxGroupClusters)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -156,13 +101,13 @@ fun InteractiveRubyParagraph(
     inspectedWordSpan: WordSpan?,
     cursorAfterSentenceId: String?,
     liveDraftText: String,
+    isRecording: Boolean = false,
     isReplacingSentenceId: String?,
     justLandedClauseId: String? = null,
     revisedClauseId: String? = null,
     voiceRevisingClauseId: String? = null,
-    onTapSentenceDot: (Clause) -> Unit,
+    onSelectClause: (Clause) -> Unit,
     onTapCharacter: (Clause, Int) -> Unit,
-    onPlaceCursorAfter: (String) -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
     FlowRow(
@@ -188,24 +133,12 @@ fun InteractiveRubyParagraph(
                 else -> Modifier
             }
 
-            if (clauseIdx == 0) Spacer(Modifier.width(14.dp))
-
-            Box(
-                modifier = Modifier
-                    .height(28.dp)
-                    .padding(start = if (clauseIdx == 0) 0.dp else 3.dp, end = 1.dp)
-                    .testTag("clause_row_${clause.id}")
-                    .semantics { text = AnnotatedString(clause.text) }
-                    .then(motionMod),
-                contentAlignment = Alignment.BottomCenter,
-            ) {
-                Box(modifier = Modifier.padding(bottom = 2.dp)) {
-                    SentenceAcousticDot(
-                        isPlaying = isPlaying,
-                        isSelected = isSelected,
-                        onClick = { onTapSentenceDot(clause) },
-                        modifier = Modifier.testTag("clause_dot_${clause.id}").semantics { contentDescription = "句子" },
-                    )
+            if (clauseIdx == 0) {
+                Spacer(Modifier.width(18.dp))
+            } else {
+                val prevText = group.clauses[clauseIdx - 1].text
+                if (StoryBookFormatter.isPredominantlyAscii(prevText) && StoryBookFormatter.isPredominantlyAscii(clause.text)) {
+                    Spacer(Modifier.width(7.dp))
                 }
             }
 
@@ -254,13 +187,25 @@ fun InteractiveRubyParagraph(
                     },
                     onClickCell = { cell ->
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        if (cell.isHanzi) onTapCharacter(clause, cell.startIndexInSentence) else onPlaceCursorAfter(clause.id)
+                        if (cell.isHanzi || EnglishWordDictionary.isEnglishWord(cell.charText)) {
+                            onTapCharacter(clause, cell.startIndexInSentence)
+                        } else {
+                            onSelectClause(clause)
+                        }
                     },
+                    onLongClickCell = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSelectClause(clause)
+                    },
+                    firstGroupModifier = Modifier
+                        .testTag("clause_row_${clause.id}")
+                        .semantics { text = AnnotatedString(clause.text) },
                     rowModifier = motionMod,
                 )
             }
 
-            if (cursorAfterSentenceId == clause.id && isReplacingSentenceId == null) {
+            // 仅在正在录音时于写入位置显示湿墨实时草稿，平时阅读页保持纯净绘本排版、无闪烁光标
+            if (isRecording && cursorAfterSentenceId == clause.id && isReplacingSentenceId == null) {
                 BreathingInkCursorWithDraft(liveDraftText = liveDraftText, bookFont = bookFont)
             }
         }
@@ -343,10 +288,13 @@ internal fun RubyWordGroupsContent(
     hasSoftUnderline: ((RubyCharCell) -> Boolean)? = null,
     cellBackground: (RubyCharCell) -> Color = { Color.Transparent },
     onClickCell: ((RubyCharCell) -> Unit)? = null,
+    onLongClickCell: ((RubyCharCell) -> Unit)? = null,
+    firstGroupModifier: Modifier = Modifier,
     rowModifier: Modifier = Modifier,
 ) {
-    for (wordGroup in wordGroups) {
-        Row(modifier = rowModifier, verticalAlignment = Alignment.Bottom) {
+    wordGroups.forEachIndexed { idx, wordGroup ->
+        val mod = if (idx == 0) rowModifier.then(firstGroupModifier) else rowModifier
+        Row(modifier = mod, verticalAlignment = Alignment.Bottom) {
             for (cluster in wordGroup) {
                 ClusterCellRow(
                     cluster = cluster,
@@ -362,12 +310,14 @@ internal fun RubyWordGroupsContent(
                     hasSoftUnderline = hasSoftUnderline,
                     cellBackground = cellBackground,
                     onClickCell = onClickCell,
+                    onLongClickCell = onLongClickCell,
                 )
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ClusterCellRow(
     cluster: RubyCluster,
@@ -383,18 +333,32 @@ internal fun ClusterCellRow(
     hasSoftUnderline: ((RubyCharCell) -> Boolean)? = null,
     cellBackground: (RubyCharCell) -> Color,
     onClickCell: ((RubyCharCell) -> Unit)?,
+    onLongClickCell: ((RubyCharCell) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val pinyinFont = rememberPlatformPinyinFontFamily()
     Row(modifier = modifier, verticalAlignment = Alignment.Bottom) {
         for (cell in cluster.cells) {
             val bg = cellBackground(cell)
-            val minW = if (cell.isHanzi) minHanziWidth else 14.dp
-            val clickMod = if (onClickCell != null) {
-                Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                    onClickCell(cell)
-                }
-            } else Modifier
+            val isWhitespace = cell.charText.isBlank()
+            val minW = when {
+                cell.isHanzi -> minHanziWidth
+                isWhitespace -> if (minHanziWidth <= 28.dp) 5.dp else 7.dp
+                else -> 10.dp
+            }
+            val clickMod = when {
+                onClickCell != null && onLongClickCell != null -> Modifier.combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { onClickCell(cell) },
+                    onLongClick = { onLongClickCell(cell) },
+                )
+                onClickCell != null -> Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { onClickCell(cell) }
+                else -> Modifier
+            }
             val effectivePinyin = pinyinOverride?.invoke(cell) ?: cell.pinyin
             val showUnderline = hasSoftUnderline?.invoke(cell) == true
 

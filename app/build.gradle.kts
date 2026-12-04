@@ -112,6 +112,10 @@ android {
             excludes += listOf("META-INF/LICENSE*", "META-INF/NOTICE*")
         }
     }
+
+    sourceSets {
+        getByName("main").resources.srcDir("src/commonMain/resources")
+    }
 }
 
 tasks.register<Test>("e2eTest") {

@@ -13,9 +13,9 @@ data class ClauseDraft(
 )
 
 object StoryBookFormatter {
-    private val SENTENCE_ENDERS = setOf('。', '！', '？', '…')
-    private val CLAUSE_SPLIT_PUNCT = setOf('。', '！', '？', '…', '；', '，', '、', '：')
-    private val CLOSING_QUOTES = setOf('”', '’', '》', '）', ')')
+    private val SENTENCE_ENDERS = setOf('。', '！', '？', '…', '.', '!', '?')
+    private val CLAUSE_SPLIT_PUNCT = setOf('。', '！', '？', '…', '；', '，', '、', '：', '.', '!', '?', ';', ',', ':')
+    private val CLOSING_QUOTES = setOf('”', '’', '》', '）', ')', '"')
 
     private val PARAGRAPH_STARTERS = listOf(
         "从前", "有一天", "突然", "忽然", "这时候", "就在这时", "第二天", "第三天",
@@ -120,17 +120,24 @@ object StoryBookFormatter {
             if (tail.isNotEmpty()) punctPieces.add(tail)
         }
 
-        // 2. Break any >maxChars piece along Jieba word boundaries into balanced 8..16 char chunks
+        // 2. Break any overlong piece along Jieba/English word boundaries
         val balanced = mutableListOf<String>()
         for (piece in punctPieces) {
-            if (piece.length <= maxChars) {
+            if (isPredominantlyAscii(piece)) {
+                val maxAsciiChars = maxOf(maxChars * 4 + 12, 76)
+                if (piece.length <= maxAsciiChars) {
+                    balanced.add(piece)
+                } else {
+                    balanced.addAll(splitLongEnglishPiece(piece, minEnglishChars = 26, maxEnglishChars = maxAsciiChars))
+                }
+            } else if (piece.length <= maxChars) {
                 balanced.add(piece)
             } else {
                 balanced.addAll(splitLongPieceAtWordBoundaries(piece, minChars, maxChars, wordBoundaries))
             }
         }
 
-        // 3. Merge tiny <minChars fragments with an adjacent piece when combined <= maxChars
+        // 3. Merge tiny fragments with an adjacent piece when combined stays within budget
         val merged = mutableListOf<String>()
         for (piece in balanced) {
             if (merged.isEmpty()) {
@@ -140,16 +147,85 @@ object StoryBookFormatter {
             val prev = merged.last()
             val prevStrongEnd = prev.lastOrNull() in SENTENCE_ENDERS ||
                 (prev.length >= 2 && prev.lastOrNull() in CLOSING_QUOTES && prev[prev.length - 2] in SENTENCE_ENDERS)
-            val shouldMergeIntoPrev = (piece.length < minChars || prev.length < minChars) &&
+            val asciiPair = isPredominantlyAscii(prev) && isPredominantlyAscii(piece)
+            val effMin = if (asciiPair) 32 else minChars
+            val effMax = if (asciiPair) maxOf(maxChars * 4 + 14, 78) else maxChars
+            val joiner = if (asciiPair && needsAsciiSpaceBetween(prev, piece)) " " else ""
+            val shouldMergeIntoPrev = (piece.length < effMin || prev.length < effMin) &&
                 !prevStrongEnd &&
-                (prev.length + piece.length <= maxChars)
+                (prev.length + joiner.length + piece.length <= effMax)
             if (shouldMergeIntoPrev) {
-                merged[merged.lastIndex] = prev + piece
+                merged[merged.lastIndex] = prev + joiner + piece
             } else {
                 merged.add(piece)
             }
         }
         return merged.filter { it.isNotBlank() }
+    }
+
+    internal fun isPredominantlyAscii(text: String): Boolean {
+        var cjk = 0
+        var asciiLetters = 0
+        for (ch in text) {
+            if (isCjk(ch)) cjk++
+            else if ((ch in 'a'..'z') || (ch in 'A'..'Z')) asciiLetters++
+        }
+        return asciiLetters > 0 && cjk == 0
+    }
+
+    private fun needsAsciiSpaceBetween(left: String, right: String): Boolean {
+        val last = left.lastOrNull() ?: return false
+        val first = right.firstOrNull() ?: return false
+        if (last.isWhitespace() || first.isWhitespace()) return false
+        if (first in setOf('.', ',', '!', '?', ';', ':', ')', '"', '”', '’', '\'')) return false
+        return (last.code < 128 && first.code < 128) &&
+            (last.isLetterOrDigit() || last in setOf(',', '.', '!', '?', ';', ':', ')', '"'))
+    }
+
+    /**
+     * Joins clause texts into natural readable prose, restoring inter-word spaces between
+     * adjacent English clauses without inserting spaces before punctuation or contractions (`'s`).
+     */
+    fun joinClausesReadable(clauses: List<String>): String {
+        if (clauses.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (raw in clauses) {
+            val part = raw.trim()
+            if (part.isEmpty()) continue
+            if (sb.isNotEmpty() && needsAsciiSpaceBetween(sb.toString(), part)) {
+                sb.append(' ')
+            }
+            sb.append(part)
+        }
+        return sb.toString()
+    }
+
+    private fun splitLongEnglishPiece(
+        piece: String,
+        minEnglishChars: Int,
+        maxEnglishChars: Int,
+    ): List<String> {
+        val words = piece.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.size <= 1) return listOf(piece.trim())
+        val chunks = mutableListOf<String>()
+        val cur = StringBuilder()
+        for (w in words) {
+            if (cur.isNotEmpty() && cur.length + 1 + w.length > maxEnglishChars) {
+                chunks.add(cur.toString())
+                cur.setLength(0)
+            }
+            if (cur.isNotEmpty()) cur.append(' ')
+            cur.append(w)
+        }
+        if (cur.isNotEmpty()) {
+            val tail = cur.toString()
+            if (tail.length < minEnglishChars && chunks.isNotEmpty() && chunks.last().length + 1 + tail.length <= maxEnglishChars + 6) {
+                chunks[chunks.lastIndex] = chunks.last() + " " + tail
+            } else {
+                chunks.add(tail)
+            }
+        }
+        return chunks
     }
 
     /**
@@ -453,11 +529,22 @@ object StoryBookFormatter {
         val first = paragraphs.firstOrNull().orEmpty()
         if (first.isBlank()) return "第${storyNumber}篇故事"
         val clause = first
-            .split(Regex("[。！？!?，,；;\\n]"), limit = 2)
+            .split(Regex("[。！？!?，,；;\\n.]"), limit = 2)
             .firstOrNull()
             .orEmpty()
             .trim(' ', '“', '”', '《', '》', '：', ':')
         if (clause.isEmpty()) return "第${storyNumber}篇故事"
+        if (isPredominantlyAscii(clause)) {
+            if (clause.length <= 28) return clause
+            val words = clause.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val sb = StringBuilder()
+            for (w in words) {
+                if (sb.isNotEmpty() && sb.length + 1 + w.length > 28) break
+                if (sb.isNotEmpty()) sb.append(' ')
+                sb.append(w)
+            }
+            return sb.toString().ifEmpty { clause.take(28) }
+        }
         return if (clause.length > 12) clause.take(12) else clause
     }
 
