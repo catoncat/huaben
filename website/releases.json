@@ -1,19 +1,20 @@
 {
   "appName": "话本本",
   "subtitle": "开口讲故事，不用打字成绘本",
-  "version": "1.3.0",
-  "tag": "v1.3.0",
+  "version": "1.4.0",
+  "tag": "v1.4.0",
   "publishedAt": "2026-12-04",
-  "sizeBytes": 17694727,
-  "sizeLabel": "16.9 MB",
-  "sha256": "1fc6d3112816927da697099b6302356d2e4e1ee5be2cf962218c72864be980f1",
-  "apkUrl": "https://cnb.cool/lzb-prod/story-note-releases/-/git/raw/main/apk/huaben-v1.3.0.apk",
+  "sizeBytes": 18181758,
+  "sizeLabel": "17.3 MB",
+  "sha256": "d0f2ab79ed0e016328959b62539687dccc7dc007591e93618e898f986669b7fb",
+  "apkUrl": "https://cnb.cool/lzb-prod/story-note-releases/-/git/raw/main/apk/huaben-v1.4.0.apk",
   "latestApkUrl": "https://cnb.cool/lzb-prod/story-note-releases/-/git/raw/main/apk/huaben-latest.apk",
   "manifestUrl": "https://cnb.cool/lzb-prod/story-note-releases/-/git/raw/main/latest.json",
   "releaseNotes": [
-    "阅读页吃满整屏：按实测行高/可视高度分页，段落可跨页切断",
-    "句首圆点缩成小圆环、书名块压缩，麦克风改为右下角悬浮",
-    "修复朗读只读第一句（TTS 真正播完才读下一句）",
-    "修复华为/鸿蒙平板录音无声（48k 采集）与识别凭证失效自愈"
+    "极简全屏连续纵滚阅读，自动适配横竖屏，移除句首圆点、常驻光标与冗余按钮",
+    "新增 8 种带小恐龙参考样图的绘本画风（水彩/蜡笔/手绘动画/剪纸/羊毛毡/水墨/彩铅/像素）",
+    "新增书页上语音优先「AI改书」与一键整理排版（支持一键撤回）",
+    "完整支持英文自然长句分句、离线+在线儿童英汉词典（音标/音节/释义）与双语朗读",
+    "修复 42 秒长录音丢前半段、轻声录音被静默裁切、全文朗读跳句及实时字幕单行溢出"
   ]
 }
