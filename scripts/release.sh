@@ -198,9 +198,17 @@ fi
 
 # 6. Deploy website/ to m0m.app via Cloudflare CLI
 T_STEP="$(step_ts)"
-if [ "$SKIP_SITE" -eq 0 ] && command -v cf >/dev/null 2>&1; then
-  echo "[6/6] Deploying website/ to m0m.app..."
-  cf deploy website
+CF_BIN="${CF_CLI_BIN:-}"
+if [ -z "$CF_BIN" ]; then
+  if [ -x "$HOME/.local/bin/cf" ]; then
+    CF_BIN="$HOME/.local/bin/cf"
+  elif command -v cf >/dev/null 2>&1; then
+    CF_BIN="$(command -v cf)"
+  fi
+fi
+if [ "$SKIP_SITE" -eq 0 ] && [ -n "$CF_BIN" ]; then
+  echo "[6/6] Deploying website/ to m0m.app via ${CF_BIN}..."
+  "$CF_BIN" deploy website
   LIVE_VER="$(curl -fsSL "https://m0m.app/releases.json?_t=$(date +%s)" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)"
   echo "[6/6] m0m.app deployed (live releases.json version=${LIVE_VER:-unknown}) in $(( $(step_ts) - T_STEP ))s"
 else
